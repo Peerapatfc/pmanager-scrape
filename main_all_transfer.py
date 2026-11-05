@@ -110,7 +110,7 @@ def main() -> None:
 
     # Transfer listings
     market_cols = [
-        "id", "name", "position", "age", "Quality", "Potential",
+        "id", "name", "position", "age", "Quality", "quality_score", "Potential",
         "estimated_value", "asking_price", "value_diff", "roi",
         "forecast_sell", "forecast_profit", "deadline", "url",
     ]

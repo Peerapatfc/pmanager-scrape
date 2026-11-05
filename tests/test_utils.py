@@ -172,3 +172,23 @@ class TestReadPlayerName:
 
     def test_missing(self) -> None:
         assert read_player_name(BeautifulSoup("<p>x</p>", "html.parser")) is None
+
+
+class TestParseQuality:
+    def test_glued_score(self):
+        from src.core.utils import parse_quality
+
+        assert parse_quality("Excellent78") == ("Excellent", 78)
+
+    def test_spaced_score_and_multiword_tier(self):
+        from src.core.utils import parse_quality
+
+        assert parse_quality("Very Good 65") == ("Very Good", 65)
+        assert parse_quality("World Class90") == ("World Class", 90)
+
+    def test_no_score_or_empty(self):
+        from src.core.utils import parse_quality
+
+        assert parse_quality("Formidable") == ("Formidable", None)
+        assert parse_quality("") == (None, None)
+        assert parse_quality(None) == (None, None)

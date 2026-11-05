@@ -11,7 +11,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from src.core.logger import logger
-from src.core.utils import clean_currency, parse_skill_flags, read_player_name, read_stat
+from src.core.utils import clean_currency, parse_quality, parse_skill_flags, read_player_name, read_stat
 from src.scrapers.base import BaseScraper
 
 
@@ -266,9 +266,14 @@ class TransferScraper(BaseScraper):
                     parent = b_tag.find_parent("td")
                     if parent:
                         for sib in parent.find_next_siblings("td"):
-                            txt = sib.get_text(strip=True)
+                            txt = sib.get_text(" ", strip=True)
                             if txt:
-                                data[label] = txt
+                                if label == "Quality":
+                                    data[label], score = parse_quality(txt)
+                                    if score is not None:
+                                        data["quality_score"] = score
+                                else:
+                                    data[label] = txt
                                 break
 
         return data

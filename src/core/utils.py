@@ -137,6 +137,32 @@ def read_player_name(soup: Any) -> str | None:
     return node.get_text(strip=True) if node else None
 
 
+_QUALITY_SCORE_RE = re.compile(r"^(?P<tier>[A-Za-z][A-Za-z ]*?)\s*(?P<score>\d{1,3})$")
+
+
+def parse_quality(text: str | None) -> tuple[str | None, int | None]:
+    """Split a Quality cell into its tier name and 0-100 score.
+
+    The redesigned profile page shows ``Excellent <b class="vj-num">78</b>`` for players
+    on the transfer list, which ``get_text(strip=True)`` glues into ``"Excellent78"``.
+    The tier is the tens digit of the score (Excellent = 71-80).
+
+    Args:
+        text: Cell text, with or without a space before the score.
+
+    Returns:
+        ``(tier, score)``; ``score`` is ``None`` when the cell has no number,
+        and ``tier`` is ``None`` for empty text.
+    """
+    text = (text or "").strip()
+    if not text:
+        return None, None
+    m = _QUALITY_SCORE_RE.match(text)
+    if m:
+        return m.group("tier").strip(), int(m.group("score"))
+    return text, None
+
+
 _FLAG_BY_COLOR = {"blue": "max", "green": "up", "red": "down"}
 
 

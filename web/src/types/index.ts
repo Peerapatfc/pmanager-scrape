@@ -39,6 +39,8 @@ export interface Transfer {
   position?: string;
   age?: number;
   quality?: string;
+  /** 0-100 Quality score the game shows on transfer-listed players; the tier is its tens digit. */
+  quality_score?: number | null;
   potential?: string;
   estimated_value: number;
   asking_price: number;

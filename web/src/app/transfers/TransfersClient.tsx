@@ -15,7 +15,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { PAGE_SIZE, DEBOUNCE_MS, POSITIONS } from "@/lib/constants";
-import { formatValue, roiColor, formatDeadline } from "@/lib/utils";
+import { formatValue, roiColor, formatDeadline, splitQuality } from "@/lib/utils";
 import type { Transfer } from "@/types";
 
 export default function TransfersClient() {
@@ -182,7 +182,7 @@ export default function TransfersClient() {
                 <option value="estimated_value">Estimated Value</option>
                 <option value="asking_price">Asking Price</option>
                 <option value="forecast_profit">Forecast Profit</option>
-                <option value="quality">Quality</option>
+                <option value="quality_score">Quality</option>
                 <option value="potential">Potential</option>
                 <option value="age">Age</option>
                 <option value="deadline">Deadline</option>
@@ -274,7 +274,17 @@ export default function TransfersClient() {
                       {tx.position}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-emerald-400 font-medium border-r border-neutral-800/60">{tx.quality}</td>
+                  <td className="px-4 py-3 text-emerald-400 font-medium border-r border-neutral-800/60">
+                    {(() => {
+                      const q = splitQuality(tx.quality, tx.quality_score);
+                      return (
+                        <>
+                          {q.tier}
+                          {q.score !== null && <span className="ml-1.5 text-xs text-neutral-400">({q.score})</span>}
+                        </>
+                      );
+                    })()}
+                  </td>
                   <td className="px-4 py-3 text-neutral-300 font-medium border-r border-neutral-800/60">
                     ${formatValue(tx.estimated_value)}
                   </td>

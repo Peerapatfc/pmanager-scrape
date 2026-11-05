@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 
 from src import constants
 from src.core.logger import logger
-from src.core.utils import clean_currency, read_player_name, read_stat
+from src.core.utils import clean_currency, parse_quality, read_player_name, read_stat
 from src.scrapers.base import BaseScraper
 
 
@@ -355,7 +355,7 @@ class BotTeamScraper(BaseScraper):
         try:
             name = read_player_name(soup_prof) or "Unknown"
 
-            quality = self._get_prof_info(soup_prof, "Quality")
+            quality = parse_quality(self._get_prof_info(soup_prof, "Quality"))[0] or "N/A"
             position = self._get_prof_info(soup_prof, "Position")
             age_raw = self._get_prof_info(soup_prof, "Age")
             age = 0

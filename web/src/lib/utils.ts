@@ -76,13 +76,32 @@ export function formatValue(n: number): string {
 }
 
 /**
+ * Split a quality string into its tier name and 0-100 score.
+ *
+ * Rows scraped before the score got its own column hold the two glued together
+ * ("Excellent76"); newer rows hold the tier alone and the score in `score`.
+ *
+ * @param quality - Quality string from the database.
+ * @param score - Value of the `quality_score` column, when present.
+ * @returns The tier name and the score (null when unknown).
+ */
+export function splitQuality(
+  quality: string | null | undefined,
+  score?: number | null,
+): { tier: string; score: number | null } {
+  const m = /^([A-Za-z][A-Za-z ]*?)\s*(\d{1,3})$/.exec((quality ?? "").trim());
+  if (m) return { tier: m[1].trim(), score: score ?? Number(m[2]) };
+  return { tier: (quality ?? "").trim(), score: score ?? null };
+}
+
+/**
  * Return a Tailwind text-colour class based on a player's quality tier.
  *
  * @param quality - Quality string from the database (e.g. "World Class").
  * @returns Tailwind CSS class string.
  */
 export function qualityColor(quality: string): string {
-  switch (quality) {
+  switch (splitQuality(quality).tier) {
     case "World Class":
       return "text-yellow-400";
     case "Formidable":

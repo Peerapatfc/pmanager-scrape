@@ -160,6 +160,8 @@ class SupabaseManager:
             skills: dict[str, Any] = {}
 
             for key, val in rec.items():
+                if key == "quality_score":
+                    continue  # only transfer_listings has this column; keep it out of the skills JSONB
                 db_key = key.lower().replace(" ", "_")
                 if key in KNOWN_COLS or db_key in KNOWN_DB_COLS:
                     row[db_key] = self._to_native(val)
@@ -321,6 +323,7 @@ class SupabaseManager:
             "position": "position",
             "age": "age",
             "Quality": "quality",
+            "quality_score": "quality_score",
             "Potential": "potential",
             "estimated_value": "estimated_value",
             "asking_price": "asking_price",
@@ -349,6 +352,9 @@ class SupabaseManager:
                 int_cols=("estimated_value", "asking_price", "value_diff"),
                 float_cols=("roi", "forecast_sell", "forecast_profit"),
             )
+            # pandas turns a column with gaps into floats (78.0), which an INT column rejects; keep None for "no score".
+            score = row.get("quality_score")
+            row["quality_score"] = int(score) if score is not None else None
             rows.append(row)
 
         if not rows:
