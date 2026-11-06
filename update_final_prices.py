@@ -15,12 +15,10 @@ Usage::
     python update_final_prices.py
 """
 
-from datetime import datetime, timedelta
-
 from src import constants
 from src.config import config
 from src.core.logger import logger
-from src.core.utils import clean_currency, parse_deadline
+from src.core.utils import clean_currency, game_now, parse_deadline
 from src.scrapers.transfer import TransferScraper
 from src.services.supabase_client import SupabaseManager
 
@@ -39,7 +37,7 @@ def main() -> None:
     scraper.start(headless=config.HEADLESS_MODE)
 
     updates_count = 0
-    now_th = datetime.utcnow() + timedelta(hours=constants.UTC_OFFSET_HOURS)
+    now_game = game_now()
 
     try:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
@@ -56,7 +54,7 @@ def main() -> None:
             if not dead_dt:
                 continue
 
-            diff = now_th - dead_dt
+            diff = now_game - dead_dt
             diff_hours = diff.total_seconds() / 3600
 
             # --- Active listing (deadline still in the future) ---

@@ -6,16 +6,33 @@ auction deadlines) that are used across multiple scrapers and entry scripts.
 """
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
+
+
+# The game keeps Portuguese time: UTC+1 in summer, UTC+0 from the last Sunday of October (its clock read UTC on 2026-11-06).
+# Deadlines, "Today" and "Tomorrow" are all on that clock, so they are never Bangkok time.
+GAME_TZ = ZoneInfo("Europe/Lisbon")
+_BKK_TZ = ZoneInfo("Asia/Bangkok")
+
+
+def game_now() -> datetime:
+    """Current time on the game's clock, as a naive datetime (the form deadlines are stored in)."""
+    return datetime.now(tz=GAME_TZ).replace(tzinfo=None)
+
+
+def game_to_bkk(game_time: datetime) -> datetime:
+    """Convert a naive game-clock datetime to a naive Bangkok (UTC+7) datetime, for display."""
+    return game_time.replace(tzinfo=GAME_TZ).astimezone(_BKK_TZ).replace(tzinfo=None)
 
 
 def parse_deadline(deadline_str: str | None) -> datetime | None:
-    """Parse a game deadline string into a timezone-aware datetime.
+    """Parse a game deadline string into a naive datetime on the game's clock.
 
     The game displays deadlines as ``"Today at 10:19"`` or
     ``"Tomorrow at 08:00"``. This function converts them to an absolute
-    ``datetime`` in the local server timezone (UTC+7).
+    naive ``datetime`` on the game's clock (Portuguese time, see ``GAME_TZ``).
 
     Args:
         deadline_str: Raw deadline text scraped from the game page, e.g.
@@ -23,12 +40,12 @@ def parse_deadline(deadline_str: str | None) -> datetime | None:
             or an empty string to get ``None`` back.
 
     Returns:
-        A :class:`~datetime.datetime` object in UTC+7, or ``None`` if the
-        string cannot be parsed.
+        A naive :class:`~datetime.datetime` on the game's clock, or ``None`` if
+        the string cannot be parsed.
 
     Examples:
         >>> parse_deadline("Today at 14:30")
-        datetime(...)  # today's date at 14:30 UTC+7
+        datetime(...)  # today's date (game clock) at 14:30
         >>> parse_deadline(None)
         None
     """
@@ -42,10 +59,8 @@ def parse_deadline(deadline_str: str | None) -> datetime | None:
 
     hour = int(time_match.group(1))
     minute = int(time_match.group(2))
-    # Use Bangkok time (UTC+7) for the base date so "Today"/"Tomorrow" resolve
-    # correctly even when the scraper runs on a UTC server near midnight.
-    _BKK = timezone(timedelta(hours=7))
-    now = datetime.now(tz=_BKK).replace(tzinfo=None)
+    # "Today"/"Tomorrow" are dates on the game's clock, not the scraper's.
+    now = game_now()
 
     lower = txt.lower()
     if "today" in lower:

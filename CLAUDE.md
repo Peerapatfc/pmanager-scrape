@@ -390,7 +390,7 @@ All data is fetched server-side in `page.tsx` files and passed to `*Client.tsx` 
 
 **Position group detection must use `startsWith()`:** Positions scraped from plantel.asp may lack spaces (`"DRL"` not `"D RL"`). Use `p.startsWith("D")` not `split(" ")[0] === "D"`.
 
-**`parse_deadline()` — PManager deadlines are UTC (GMT+0):** PManager displays deadline strings (e.g. `"Today at 14:30"`) in UTC, not local time. The scraper saves them as-is to the DB. The frontend `formatDeadline()` treats stored values as UTC (appends `Z`) and converts to Bangkok time (UTC+7) for display. Do NOT append `+07:00` to stored deadline strings — that would shift the displayed time by −7 hours.
+**Stored deadlines are the game's own wall clock, which follows Portuguese time (DST):** PManager shows deadlines (e.g. `"6/11/26 06:29"`, `"Today at 14:30"`) in its server time, UTC+1 in summer and UTC+0 from late October (its clock read UTC on 2026-11-06). The scraper saves the text as a naive timestamp. The frontend `deadlineDate()` in `web/src/lib/utils.ts` reads a naive value as `Europe/Lisbon`, and `formatDeadline()` shows it in Bangkok time (UTC+7). Never use a fixed offset for it: a fixed `+01:00` or `Z` shows the wrong hour for part of the year. Python side: `game_now()` / `game_to_bkk()` in `src/core/utils.py`; `parse_deadline()`, `ai_recommendation.py` and `update_final_prices.py` all use the game clock, never Bangkok "now".
 
 **AT matchup `result` field is ternary, not boolean:** `computeATMatchup()` returns `result: true | false | null` (null = no data) and `partial: boolean`. Never coerce to bool — `partial` rows display differently from wins/losses.
 

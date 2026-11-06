@@ -21,21 +21,21 @@ from typing import Any
 from src import constants
 from src.config import config
 from src.core.logger import logger
-from src.core.utils import clean_currency, parse_deadline
+from src.core.utils import clean_currency, game_now, game_to_bkk, parse_deadline
 from src.services.supabase_client import SupabaseManager
 
 
 def _filter_candidates(
     transfer_data: list[dict[str, Any]],
     current_funds: float,
-    now_th: datetime,
+    now_game: datetime,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Apply budget, profit, and timing filters to transfer listings.
 
     Args:
         transfer_data: All rows from the ``transfer_listings`` table.
         current_funds: Available team funds (game currency).
-        now_th: Current local time (UTC+7) used to evaluate deadlines.
+        now_game: Current time on the game's clock (``game_now()``); deadlines are stored on it.
 
     Returns:
         Tuple of ``(candidates, dropped_stats)`` where ``candidates`` is the
@@ -70,8 +70,8 @@ def _filter_candidates(
             if deadline_str and deadline_str not in ("None", "N/A"):
                 try:
                     # DB stores deadlines as ISO strings (e.g. "2026-04-10T09:25:00+00:00").
-                    # Strip timezone info and treat as naive Bangkok time — consistent with
-                    # how parse_deadline() and now_th are both computed in UTC+7.
+                    # Strip timezone info: the value is naive game-clock time, the same
+                    # clock parse_deadline() and now_game use.
                     deadline_dt = datetime.fromisoformat(deadline_str).replace(tzinfo=None)
                 except ValueError:
                     deadline_dt = parse_deadline(deadline_str)
@@ -80,9 +80,9 @@ def _filter_candidates(
                 dropped["parse_error"] += 1
                 continue
 
-            diff_seconds = (deadline_dt - now_th).total_seconds()
+            diff_seconds = (deadline_dt - now_game).total_seconds()
             if 0 < diff_seconds < horizon_seconds:
-                p["deadline"] = deadline_dt.strftime("%d/%m %H:%M")
+                p["deadline"] = game_to_bkk(deadline_dt).strftime("%d/%m %H:%M")
                 candidates.append(p)
             else:
                 dropped["time"] += 1
@@ -165,7 +165,7 @@ def main() -> None:
     logger.info("Current Funds: %s", f"{current_funds:,.0f}")
     logger.info("Current Time (TH): %s", now_th)
 
-    candidates, dropped = _filter_candidates(transfer_data, current_funds, now_th)
+    candidates, dropped = _filter_candidates(transfer_data, current_funds, game_now())
     candidates.sort(key=lambda x: int(x.get("net_profit", 0)), reverse=True)
 
     logger.info(

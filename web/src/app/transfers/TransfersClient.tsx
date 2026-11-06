@@ -15,7 +15,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { PAGE_SIZE, DEBOUNCE_MS, POSITIONS } from "@/lib/constants";
-import { formatValue, roiColor, formatDeadline, splitQuality } from "@/lib/utils";
+import { formatValue, roiColor, formatDeadline, deadlineDate, splitQuality } from "@/lib/utils";
 import type { Transfer } from "@/types";
 
 export default function TransfersClient() {
@@ -233,13 +233,8 @@ export default function TransfersClient() {
             </thead>
             <tbody className="divide-y divide-neutral-800/60">
               {transfers.map((tx) => {
-                const isExpired = tx.deadline
-                  ? (() => {
-                      let iso = tx.deadline.replace(" ", "T");
-                      if (!/Z$|[+-]\d{2}:\d{2}$/.test(iso)) iso += "+01:00";
-                      return new Date(iso) < new Date();
-                    })()
-                  : false;
+                const deadline = tx.deadline ? deadlineDate(tx.deadline) : null;
+                const isExpired = deadline ? deadline < new Date() : false;
                 const profit = tx.forecast_profit ?? 0;
                 const tier = profit >= 10_000_000 ? "superb" : profit >= 5_000_000 ? "great" : profit >= 3_000_000 ? "good" : "normal";
                 return (

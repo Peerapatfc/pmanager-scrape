@@ -2,13 +2,21 @@
 Unit tests for src.core.utils — clean_currency() and parse_deadline().
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
 from bs4 import BeautifulSoup
 
-from src.core.utils import clean_currency, parse_deadline, parse_skill_flags, read_player_name, read_stat
+from src.core.utils import (
+    clean_currency,
+    game_now,
+    game_to_bkk,
+    parse_deadline,
+    parse_skill_flags,
+    read_player_name,
+    read_stat,
+)
 
 
 class TestCleanCurrency:
@@ -54,22 +62,20 @@ class TestParseDeadline:
     """Tests for parse_deadline()."""
 
     def test_today_deadline(self) -> None:
-        _BKK = timezone(timedelta(hours=7))
-        today_bkk = datetime.now(tz=_BKK).date()
+        today_game = game_now().date()
         result = parse_deadline("Today at 14:30")
         assert result is not None
         assert result.hour == 14
         assert result.minute == 30
-        assert result.date() == today_bkk
+        assert result.date() == today_game
 
     def test_tomorrow_deadline(self) -> None:
-        _BKK = timezone(timedelta(hours=7))
-        tomorrow_bkk = datetime.now(tz=_BKK).date() + timedelta(days=1)
+        tomorrow_game = game_now().date() + timedelta(days=1)
         result = parse_deadline("Tomorrow at 08:00")
         assert result is not None
         assert result.hour == 8
         assert result.minute == 0
-        assert result.date() == tomorrow_bkk
+        assert result.date() == tomorrow_game
 
     def test_case_insensitive(self) -> None:
         result = parse_deadline("TODAY AT 10:00")
@@ -95,7 +101,7 @@ class TestParseDeadline:
         assert result.minute == 0
 
     def test_result_is_offset_from_utc(self) -> None:
-        """Result should be UTC+7, so hour matches the string exactly."""
+        """The hour is the string's, with no timezone shift."""
         result = parse_deadline("Today at 15:45")
         assert result is not None
         assert result.hour == 15
@@ -192,3 +198,13 @@ class TestParseQuality:
         assert parse_quality("Formidable") == ("Formidable", None)
         assert parse_quality("") == (None, None)
         assert parse_quality(None) == (None, None)
+
+
+class TestGameClock:
+    def test_game_to_bkk_follows_portuguese_dst(self) -> None:
+        # Winter: Lisbon is UTC+0, Bangkok +7. Summer: Lisbon UTC+1, so only +6.
+        assert game_to_bkk(datetime(2026, 11, 6, 6, 29)) == datetime(2026, 11, 6, 13, 29)
+        assert game_to_bkk(datetime(2026, 8, 1, 6, 29)) == datetime(2026, 8, 1, 12, 29)
+
+    def test_game_now_is_naive(self) -> None:
+        assert game_now().tzinfo is None

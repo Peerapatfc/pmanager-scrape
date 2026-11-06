@@ -5,7 +5,7 @@
  * server and client components.
  */
 
-import { toZonedTime, format } from "date-fns-tz";
+import { toZonedTime, fromZonedTime, format } from "date-fns-tz";
 
 import {
   MARGIN_HIGH_THRESHOLD,
@@ -15,6 +15,23 @@ import {
 } from "@/lib/constants";
 
 const BKK = "Asia/Bangkok"; // display timezone UTC+7
+
+// Deadlines are stored as the game's own wall clock with no offset. The game keeps Portuguese time (UTC+1 in summer, UTC+0 from
+// the last Sunday of October: its clock read UTC on 2026-11-06), so a fixed offset is an hour off for half of the year.
+const GAME_TZ = "Europe/Lisbon";
+
+/**
+ * Turn a stored deadline into the instant it means.
+ *
+ * @param value - ISO / PostgreSQL timestamp, with or without an offset.
+ * @returns The Date, or null when the string is not a timestamp.
+ */
+export function deadlineDate(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(value)) return null;
+  const iso = value.replace(" ", "T");
+  const date = /Z$|[+-]\d{2}:\d{2}$/.test(iso) ? new Date(iso) : fromZonedTime(iso, GAME_TZ);
+  return isNaN(date.getTime()) ? null : date;
+}
 
 /**
  * Parse and format a PManager deadline string into Bangkok time.
@@ -29,14 +46,8 @@ export function formatDeadline(value: string | null | undefined): string {
   if (!value || value === "N/A") return "—";
 
   // ISO / PostgreSQL timestamp: "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss..."
-  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
-    let iso = value.replace(" ", "T");
-    if (!/Z$|[+-]\d{2}:\d{2}$/.test(iso)) iso += "+01:00"; // source data is UTC+1
-    const date = new Date(iso);
-    if (!isNaN(date.getTime())) {
-      return format(toZonedTime(date, BKK), "dd/MM/yyyy, HH:mm", { timeZone: BKK });
-    }
-  }
+  const date = deadlineDate(value);
+  if (date) return format(toZonedTime(date, BKK), "dd/MM/yyyy, HH:mm", { timeZone: BKK });
 
   // Raw scraped format: "D/M/YY at HH:MM" or "D/M/YYYY at HH:MM"
   const dmyMatch = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+at\s+(\d{1,2}):(\d{2})/i);
