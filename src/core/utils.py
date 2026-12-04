@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-
 # The game keeps Portuguese time: UTC+1 in summer, UTC+0 from the last Sunday of October (its clock read UTC on 2026-11-06).
 # Deadlines, "Today" and "Tomorrow" are all on that clock, so they are never Bangkok time.
 GAME_TZ = ZoneInfo("Europe/Lisbon")

@@ -11,7 +11,13 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from src.core.logger import logger
-from src.core.utils import clean_currency, parse_quality, parse_skill_flags, read_player_name, read_stat
+from src.core.utils import (
+    clean_currency,
+    parse_quality,
+    parse_skill_flags,
+    read_player_name,
+    read_stat,
+)
 from src.scrapers.base import BaseScraper
 
 
