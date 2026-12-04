@@ -1,6 +1,6 @@
 """Tests for the pure decision logic in main_auto_bid.py."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import main_auto_bid as ab
 
@@ -53,3 +53,44 @@ def test_parse_db_deadline_reads_naive_as_lisbon():
 def test_hours_left_and_num_after():
     assert ab.hours_left("DEADLINE\n6 hours 49 minutes\nToday at 23:20") == 6 + 49 / 60
     assert ab.num_after("Available Funds 115.731.850 baht", "Available Funds") == 115_731_850
+
+
+def test_skips_when_bid_above_cap_or_funds():
+    # ETV 106.25M -> range 34.0M-40.375M: the bid (34.0M) is under the cap, so it goes ahead
+    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "bids": 2})
+    assert bid == 34_000_000
+    # ETV 130M -> low end 41.6M, above the 40M cap
+    bid, why = ab.decide(etv=130_000_000, **{**BASE, "bids": 2})
+    assert bid is None and "cap" in why
+    # bid 8.447M but only 8M available
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "funds": 8_000_000})
+    assert bid is None and "funds" in why
+
+
+def test_young_low_potential_is_skipped():
+    assert ab.skip_young_low_potential(18, "Low")
+    assert ab.skip_young_low_potential(19, "Passable")
+    assert ab.skip_young_low_potential(17, None)  # unknown potential
+    assert ab.skip_young_low_potential(17, "??")
+    assert not ab.skip_young_low_potential(19, "Good")
+    assert not ab.skip_young_low_potential(18, "Very Good")
+    assert not ab.skip_young_low_potential(20, "Low")  # 20 and over is not checked
+    assert not ab.skip_young_low_potential(None, "Low")
+
+
+DAVID = """LAST 10 TRANSFERS
+PLAYER VALUE DATE
+Unknown 106.250.000 baht 12/03/2023
+Unknown 100.000 baht 03/01/2022
+Unknown 41.250.000 baht 01/05/2015
+STATS
+Average of Last 10
+15.936.250 baht
+Average in last 365 days
+0 baht"""
+
+
+def test_recent_sales_from_transfer_compare_page():
+    assert ab.recent_sales(DAVID, date(2026, 12, 4)) == []  # nothing in the last year
+    assert ab.recent_sales(DAVID, date(2023, 12, 4)) == [106_250_000]
+    assert ab.recent_sales("no list here", date(2026, 12, 4)) is None

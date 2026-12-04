@@ -10,7 +10,7 @@ Value, less 20%, then less 20% (low) or 5% (high). The bid is the low end; if ot
 already bid and their average (Scout) is above the high end, the player is skipped. A player nobody
 has bid on yet is skipped too.
 
-Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
+Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
 spending is tracked across the run, and at most ``AUTO_BID_MAX`` bids are placed per run.
 
 Usage::
@@ -21,7 +21,7 @@ Usage::
 
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -34,6 +34,12 @@ from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
 DEADLINE_HOURS = 8
+# Quality / potential scale, lowest first (extension/rating.js)
+QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
+YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
+MIN_YOUNG_POTENTIAL = "Good"
+MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
+MAX_BID_CAP = 40_000_000  # skip when our bid (the low end of the day-trade range) is above this
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
@@ -97,6 +103,8 @@ def decide(
     if bids_avg > high:
         return None, f"bids average {bids_avg:,.0f} above day-trade max {high:,}"
     bid = int(max(low, asking))
+    if bid > MAX_BID_CAP:
+        return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
     if bid + committed > funds:
         return None, f"not enough funds ({funds - committed:,.0f} left, bid {bid:,})"
     if wage_roof and wages_sum + min_wage > wage_roof:
@@ -121,13 +129,58 @@ def hours_left(text: str) -> float | None:
     return total
 
 
+def skip_young_low_potential(age: object, potential: str | None) -> bool:
+    """True for a player under 20 whose potential is below Good (or not known)."""
+    try:
+        years = int(age)
+    except (TypeError, ValueError):
+        return False
+    if years >= YOUNG_AGE:
+        return False
+    pot = (potential or "").strip()
+    return pot not in QUALITY or QUALITY.index(pot) < QUALITY.index(MIN_YOUNG_POTENTIAL)
+
+
+def recent_sales(text: str, today: date, days: int = 365) -> list[int] | None:
+    """Values of the player's own transfers in the last ``days`` days, from ``comparar_transf.asp`` text.
+
+    The page lists his last 10 transfers as ``<value> baht <dd/mm/yyyy>`` under "LAST 10 TRANSFERS".
+
+    Args:
+        text: Visible text of the Transfer Compare page.
+        today: Today's date on the game clock.
+        days: Look-back window.
+
+    Returns:
+        Values inside the window (empty list when none), or ``None`` when the list is not on the page.
+    """
+    i = text.upper().find("LAST 10 TRANSFERS")
+    if i < 0:
+        return None
+    end = text.find("STATS", i)
+    block = text[i:end if end > i else None]
+    rows = re.findall(r"([\d.]+)\s*baht\s+(\d{2})/(\d{2})/(\d{4})", block)
+    if not rows:
+        return None
+    out = []
+    for v, d, m, y in rows:
+        when = date(int(y), int(m), int(d))
+        if 0 <= (today - when).days <= days:
+            out.append(int(v.replace(".", "")))
+    return out
+
+
 def candidates(now: datetime) -> list[dict]:
     """Listings worth a look: profit >= MIN_PROFIT and deadline within the window."""
     rows = SupabaseManager().client.table("transfer_listings").select(
-        "id,name,forecast_profit,deadline,url"
+        "id,name,age,potential,forecast_profit,deadline,url"
     ).gte("forecast_profit", MIN_PROFIT).execute().data or []
     out = []
     for r in rows:
+        if skip_young_low_potential(r.get("age"), r.get("potential")):
+            logger.info("%s: skip, age %s with potential %s (under %d needs %s+).",
+                        r.get("name"), r.get("age"), r.get("potential"), YOUNG_AGE, MIN_YOUNG_POTENTIAL)
+            continue
         dl = parse_db_deadline(r.get("deadline"))
         if dl and now < dl <= now + timedelta(hours=DEADLINE_HOURS):
             out.append({**r, "dl": dl})
@@ -209,10 +262,22 @@ def main() -> None:
                 if bid is None:
                     logger.info("%s: skip, %s.", name, why)
                     continue
+                page.goto(f"{BASE_URL}/comparar_transf.asp?jog_id={c['id']}")
+                page.wait_for_load_state("domcontentloaded")
+                sales = recent_sales(page.inner_text("body"), datetime.now(GAME_TZ).date())
+                if sales is None:
+                    logger.info("%s: skip, could not read the Transfer Compare page.", name)
+                    continue
+                if len(sales) < MIN_SALES_365:
+                    logger.info("%s: skip, only %d transfer(s) in the last 365 days (stale Estimated Transfer Value).",
+                                name, len(sales))
+                    continue
                 if not live:
                     logger.info("%s: WOULD %s (forecast profit %s).", name, why, f"{float(c['forecast_profit']):,.0f}")
                     continue
-                if not page.query_selector("form input"):
+                page.goto(url)  # back to the negotiation page for the form
+                page.wait_for_load_state("domcontentloaded")
+                if "comprar_jog_lista" not in page.url or not page.query_selector("form input"):
                     logger.info("%s: skip, no bid form on the page.", name)
                     continue
                 place_bid(page, bid)
