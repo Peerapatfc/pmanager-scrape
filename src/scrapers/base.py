@@ -38,25 +38,16 @@ class BaseScraper:
     # Lifecycle
     # ------------------------------------------------------------------
 
-    def start(self, headless: bool = True, block_assets: bool = False) -> None:
+    def start(self, headless: bool = True) -> None:
         """Launch the Chromium browser.
 
         Args:
             headless: Run without a visible window (default ``True``).
-            block_assets: Abort image, CSS, font and media requests (faster loads; off by
-                default because other scrapers have not been checked without them).
         """
         logger.info("Starting browser...")
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch(headless=headless)
         self.page = self.browser.new_page()
-        if block_assets:
-            self.page.route(
-                "**/*",
-                lambda r: r.abort()
-                if r.request.resource_type in ("image", "stylesheet", "font", "media")
-                else r.continue_(),
-            )
 
     def stop(self) -> None:
         """Close the browser and stop the Playwright engine."""

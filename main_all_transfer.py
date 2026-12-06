@@ -34,7 +34,7 @@ def main() -> None:
     config.validate()
 
     scraper = TransferScraper(base_url="https://www.pmanager.org")
-    scraper.start(headless=config.HEADLESS_MODE, block_assets=True)
+    scraper.start(headless=config.HEADLESS_MODE)
 
     all_results = []
 
