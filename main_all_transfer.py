@@ -14,6 +14,8 @@ Usage::
     python main_all_transfer.py
 """
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import numpy as np
@@ -32,23 +34,24 @@ def main() -> None:
     config.validate()
 
     scraper = TransferScraper(base_url="https://www.pmanager.org")
-    scraper.start(headless=config.HEADLESS_MODE)
+    scraper.start(headless=config.HEADLESS_MODE, block_assets=True)
 
     all_results = []
 
     try:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
 
+        scraper.enable_http()  # login done in the browser; pages are then fetched over HTTP
         logger.info("Starting 'All Players' Scrape...")
         player_ids = scraper.search_transfer_list(max_pages=150)
 
-        for pid in player_ids:
+        def process(pid: str) -> dict | None:
             logger.info("Get details: %s", pid)
             try:
                 details = scraper.get_player_details(pid)
             except Exception as e:
                 logger.error("Failed to get details for player %s: %s", pid, e)
-                continue
+                return None
 
             # Calculate market metrics
             if "estimated_value" in details and "asking_price" in details:
@@ -81,7 +84,15 @@ def main() -> None:
             parsed = parse_deadline(raw_deadline)
             details["deadline"] = parsed.strftime("%Y-%m-%d %H:%M:%S") if parsed else None
 
-            all_results.append(details)
+            return details
+
+        # Player pages are plain HTML, so a few threads fetch them at once.
+        # PM_WORKERS=1 is the sequential fallback if the site starts refusing requests.
+        workers = int(os.getenv("PM_WORKERS", "4"))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for details in pool.map(process, player_ids):
+                if details:
+                    all_results.append(details)
 
     except Exception as e:
         logger.error("Global scraper error: %s", e, exc_info=True)

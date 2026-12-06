@@ -69,6 +69,24 @@ class TransferScraper(BaseScraper):
                     return clean_currency(txt) if is_curr else txt
         return None
 
+    def _fetch_html(self, url: str, selector: str = "body") -> str:
+        """Return a page's HTML over the HTTP session if enabled, else via the browser.
+
+        Raises:
+            RuntimeError: When the HTTP response is not a logged-in 200 page.
+        """
+        if self.http is not None:
+            resp = self.http.get(url, timeout=30)
+            if resp.status_code != 200 or 'id="utilizador"' in resp.text:
+                raise RuntimeError(f"HTTP {resp.status_code} (or logged out) for {url}")
+            return resp.text
+        self.page.goto(url, wait_until="domcontentloaded")
+        try:
+            self.page.wait_for_selector(selector, timeout=3000)
+        except Exception as e:
+            logger.debug("Timeout waiting for %s on %s: %s", selector, url, e)
+        return self.page.content()
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -98,11 +116,7 @@ class TransferScraper(BaseScraper):
 
         while page_num <= max_pages:
             logger.info("Scraping page %d...", page_num)
-            self.page.goto(current_url)
-            self.page.wait_for_load_state("networkidle")
-
-            content = self.page.content()
-            soup = BeautifulSoup(content, "html.parser")
+            soup = BeautifulSoup(self._fetch_html(current_url), "html.parser")
 
             links = soup.find_all("a", href=re.compile(r"comprar_jog_lista\.asp\?jg_id="))
             page_players: list[str] = []
@@ -157,13 +171,7 @@ class TransferScraper(BaseScraper):
 
         # --- PART 1: Financials (Negotiation Page) ---
         neg_url = f"{self.base_url}/comprar_jog_lista.asp?jg_id={player_id}"
-        self.page.goto(neg_url)
-        try:
-            self.page.wait_for_selector("body", timeout=3000)
-        except Exception as e:
-            logger.debug("Timeout waiting for negotiation page body (%s): %s", player_id, e)
-
-        soup_neg = BeautifulSoup(self.page.content(), "html.parser")
+        soup_neg = BeautifulSoup(self._fetch_html(neg_url), "html.parser")
 
         data["estimated_value"] = 0
         data["asking_price"] = 0
@@ -213,13 +221,7 @@ class TransferScraper(BaseScraper):
 
         # --- PART 2: Skills (Profile Page) ---
         profile_url = data["url"]
-        self.page.goto(profile_url)
-        try:
-            self.page.wait_for_selector("div#infos", timeout=3000)
-        except Exception as e:
-            logger.debug("Timeout waiting for profile page infos (%s): %s", player_id, e)
-
-        soup = BeautifulSoup(self.page.content(), "html.parser")
+        soup = BeautifulSoup(self._fetch_html(profile_url, "div#infos"), "html.parser")
 
         def get_general_info(label: str) -> str:
             b_tag = soup.find("b", string=label)

@@ -41,8 +41,7 @@ jobs:
 
       - name: Install Playwright browsers
         run: |
-          playwright install chromium
-          playwright install-deps chromium
+          playwright install --with-deps chromium
 
       - name: Create .env file
         run: |
