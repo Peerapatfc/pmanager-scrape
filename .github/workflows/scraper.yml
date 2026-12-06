@@ -61,15 +61,6 @@ jobs:
         if: ${{ github.event.inputs.scraper_type == 'all_transfer' || github.event.inputs.scraper_type == 'all' || github.event_name == 'schedule' }}
         run: python main_all_transfer.py
 
-      # Bids on listings with forecast profit >= 3M that end within 8 h. Dry-run (log only) until the repository
-      # variable AUTO_BID_LIVE is set to "true" (Settings > Secrets and variables > Actions > Variables).
-      - name: Run Auto-Bid
-        if: ${{ github.event.inputs.scraper_type == 'all_transfer' || github.event.inputs.scraper_type == 'all' || github.event_name == 'schedule' }}
-        continue-on-error: true
-        env:
-          AUTO_BID_LIVE: ${{ vars.AUTO_BID_LIVE }}
-        run: python main_auto_bid.py
-
       - name: Run Market Analysis
         if: ${{ success() && (github.event.inputs.scraper_type == 'analysis' || github.event.inputs.scraper_type == 'all' || github.event_name == 'schedule') }}
         run: python ai_recommendation.py

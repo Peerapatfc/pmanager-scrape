@@ -1,0 +1,66 @@
+name: Auto-Bid
+
+# Bids on transfer_listings rows with forecast profit >= 3M whose deadline is within 5 h (DEADLINE_HOURS in main_auto_bid.py).
+# Runs every 3 h; a 5 h window means every listing is seen at least once before it ends. The listings come from the
+# scraper's last run (scraper.yml), and each page is re-checked live before bidding. Offset to :45 so it does not
+# overlap the scraper's table refresh (scraper starts at :30 every 6 h).
+# Dry-run (log only) until the repository variable AUTO_BID_LIVE is set to "true"
+# (Settings > Secrets and variables > Actions > Variables).
+on:
+  schedule:
+    - cron: '45 */3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: auto-bid
+  cancel-in-progress: false
+
+jobs:
+  bid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Playwright browsers
+        run: |
+          playwright install --with-deps chromium
+
+      - name: Create .env file
+        run: |
+          echo "PM_USERNAME=${{ secrets.PM_USERNAME }}" > .env
+          echo "PM_PASSWORD=${{ secrets.PM_PASSWORD }}" >> .env
+          echo "SUPABASE_URL=${{ secrets.SUPABASE_URL }}" >> .env
+          echo "SUPABASE_KEY=${{ secrets.SUPABASE_KEY }}" >> .env
+          chmod 600 .env
+
+      - name: Run Auto-Bid
+        env:
+          AUTO_BID_LIVE: ${{ vars.AUTO_BID_LIVE }}
+        run: python main_auto_bid.py
+
+      - name: Cleanup sensitive files
+        if: always()
+        run: rm -f .env
+
+      - name: Notify failure via Telegram
+        if: failure()
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d text="⚠️ Workflow '${{ github.workflow }}' failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

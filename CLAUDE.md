@@ -282,6 +282,7 @@ pnpm start       # Start production server
 | Bot Scout | `bot_scout.yml` | Fri 4 AM UTC | Full league traversal for BOT teams |
 | Bot Evaluate | `bot_evaluate.yml` | Daily 2 AM UTC | Evaluate batch of ~2,200 players |
 | Scraper | `scraper.yml` | Scheduled | Full transfer market scrape |
+| Auto-Bid | `auto_bid.yml` | Every 3 h (:45) | Bid on high-profit listings ending within 5 h (dry-run unless `AUTO_BID_LIVE=true`) |
 | Market Analysis | `market_analysis.yml` | Scheduled | Generate Telegram alerts |
 | Final Prices | `final_prices.yml` | Hourly | Update historical sale prices |
 | Opponent Scout | `opponent_scout.yml` | Manual | Analyze specific opponents |
