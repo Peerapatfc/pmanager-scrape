@@ -1,14 +1,13 @@
 name: Auto-Bid
 
 # Bids on transfer_listings rows with forecast profit >= 3M whose deadline is within 5 h (DEADLINE_HOURS in main_auto_bid.py).
-# Runs every 3 h; a 5 h window means every listing is seen at least once before it ends. The listings come from the
-# scraper's last run (scraper.yml), and each page is re-checked live before bidding. Offset to :45 so it does not
-# overlap the scraper's table refresh (scraper starts at :30 every 6 h).
+# Triggered from outside (workflow_dispatch API call from the pmanager-dispatcher Cloudflare Worker, every 3 h at :45),
+# not by GitHub's own cron, because scheduled runs can start many minutes late. A 5 h window with a 3 h cadence means
+# every listing is seen at least once before it ends. The listings come from the scraper's last run (scraper.yml),
+# and each page is re-checked live before bidding.
 # Dry-run (log only) until the repository variable AUTO_BID_LIVE is set to "true"
 # (Settings > Secrets and variables > Actions > Variables).
 on:
-  schedule:
-    - cron: '45 */3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -53,6 +52,14 @@ jobs:
         env:
           AUTO_BID_LIVE: ${{ vars.AUTO_BID_LIVE }}
         run: python main_auto_bid.py
+
+      # Optional dead-man switch: set the HEALTHCHECK_URL_AUTO_BID secret (e.g. a healthchecks.io ping URL).
+      - name: Ping heartbeat
+        if: success()
+        env:
+          HC_URL: ${{ secrets.HEALTHCHECK_URL_AUTO_BID }}
+        run: |
+          if [ -n "$HC_URL" ]; then curl -fsS -m 10 --retry 3 "$HC_URL" > /dev/null; fi
 
       - name: Cleanup sensitive files
         if: always()
