@@ -33,7 +33,7 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
-DEADLINE_HOURS = 3
+DEADLINE_HOURS = 6
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
