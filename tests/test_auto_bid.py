@@ -13,9 +13,14 @@ def test_daytrade_range_matches_extension():
     assert ab.daytrade_range(26_396_100) == (8_447_000, 10_031_000)
 
 
-def test_bids_low_end_when_other_bids_are_cheap():
+def test_bid_price_is_six_percent_under_base():
+    # base 10_558_440 (half the ETV, less 20%), less 6% -> 9_925_000
+    assert ab.bid_price(26_396_100) == 9_925_000
+
+
+def test_bids_six_percent_under_base_when_other_bids_are_cheap():
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
-    assert bid == 8_447_000
+    assert bid == 9_925_000
 
 
 def test_skips_when_average_above_max():
@@ -28,9 +33,9 @@ def test_no_bids_is_skipped():
     assert bid is None and why == "no bids yet"
 
 
-def test_asking_above_low_is_used_and_above_high_skipped():
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "asking": 9_000_000})
-    assert bid == 9_000_000
+def test_asking_above_bid_is_used_and_above_high_skipped():
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "asking": 10_000_000})
+    assert bid == 10_000_000
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "asking": 11_000_000})
     assert bid is None and "asking" in why
 
@@ -56,13 +61,13 @@ def test_hours_left_and_num_after():
 
 
 def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> range 34.0M-40.375M: the bid (34.0M) is under the cap, so it goes ahead
+    # ETV 106.25M -> bid 39.95M, just under the 40M cap, so it goes ahead
     bid, _ = ab.decide(etv=106_250_000, **{**BASE, "bids": 2})
-    assert bid == 34_000_000
-    # ETV 130M -> low end 41.6M, above the 40M cap
+    assert bid == 39_950_000
+    # ETV 130M -> bid 48.88M, above the 40M cap
     bid, why = ab.decide(etv=130_000_000, **{**BASE, "bids": 2})
     assert bid is None and "cap" in why
-    # bid 8.447M but only 8M available
+    # bid 9.925M but only 8M available
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "funds": 8_000_000})
     assert bid is None and "funds" in why
 

@@ -2,11 +2,11 @@
 
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (the dashboard's "good"/brown tier and above) and whose deadline is
-within ``DEADLINE_HOURS``, then opens each negotiation page and bids the low end of the
-day-trade range, unless the page's own figures say it is not worth it.
+within ``DEADLINE_HOURS``, then opens each negotiation page and bids ``BID_CUT`` (6%) under the base price,
+unless the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
-Value, less 20%, then less 20% (low) or 5% (high). The bid is the low end; if other clubs
+Value, less 20%, then less 20% (low) or 5% (high). We bid 6% under that base, not the low end; if other clubs
 already bid and their average (Scout) is above the high end, the player is skipped. A player nobody
 has bid on yet is skipped too.
 
@@ -33,15 +33,16 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
-DEADLINE_HOURS = 5
+DEADLINE_HOURS = 3
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
 MIN_YOUNG_POTENTIAL = "Good"
 MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
-MAX_BID_CAP = 40_000_000  # skip when our bid (the low end of the day-trade range) is above this
+MAX_BID_CAP = 40_000_000  # skip when our bid (6% under the base price) is above this
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
+BID_CUT = 0.06  # our bid: 6% under the base, near the top of the day-trade range (the 20% low end is not used)
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
 
@@ -73,6 +74,11 @@ def daytrade_range(etv: float) -> tuple[int, int]:
     return round(low / 1000) * 1000, round(high / 1000) * 1000
 
 
+def bid_price(etv: float) -> int:
+    """Our bid for an Estimated Transfer Value: BID_CUT under the base, rounded to thousands."""
+    return round(etv / 2 * (1 - DAYTRADE_BASE_CUT) * (1 - BID_CUT) / 1000) * 1000
+
+
 def decide(
     *, etv: float, asking: float, bids: int, bids_avg: float, funds: float,
     committed: float, wages_sum: float, wage_roof: float, min_wage: float,
@@ -102,14 +108,14 @@ def decide(
         return None, "no bids yet"
     if bids_avg > high:
         return None, f"bids average {bids_avg:,.0f} above day-trade max {high:,}"
-    bid = int(max(low, asking))
+    bid = int(max(bid_price(etv), asking))
     if bid > MAX_BID_CAP:
         return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
     if bid + committed > funds:
         return None, f"not enough funds ({funds - committed:,.0f} left, bid {bid:,})"
     if wage_roof and wages_sum + min_wage > wage_roof:
         return None, f"wage roof exceeded ({wages_sum + min_wage:,.0f} > {wage_roof:,.0f})"
-    return bid, f"bid {bid:,} (range {low:,}-{high:,}, {bids} bids, avg {bids_avg:,.0f})"
+    return bid, f"bid {bid:,} (day-trade range {low:,}-{high:,}, {bids} bids, avg {bids_avg:,.0f})"
 
 
 def num_after(text: str, label: str) -> float:

@@ -1,9 +1,9 @@
 name: Auto-Bid
 
-# Bids on transfer_listings rows with forecast profit >= 3M whose deadline is within 5 h (DEADLINE_HOURS in main_auto_bid.py).
+# Bids on transfer_listings rows with forecast profit >= 3M whose deadline is within 3 h (DEADLINE_HOURS in main_auto_bid.py).
 # Triggered from outside (workflow_dispatch API call from the pmanager-dispatcher Cloudflare Worker, every 3 h at :45),
-# not by GitHub's own cron, because scheduled runs can start many minutes late. A 5 h window with a 3 h cadence means
-# every listing is seen at least once before it ends. The listings come from the scraper's last run (scraper.yml),
+# not by GitHub's own cron, because scheduled runs can start many minutes late. A 3 h window with a 3 h cadence means
+# every listing is seen once before it ends, with no slack (a late or failed run can miss some). The listings come from the scraper's last run (scraper.yml),
 # and each page is re-checked live before bidding.
 # Dry-run (log only) until the repository variable AUTO_BID_LIVE is set to "true"
 # (Settings > Secrets and variables > Actions > Variables).
