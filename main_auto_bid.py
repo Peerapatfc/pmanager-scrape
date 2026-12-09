@@ -2,11 +2,11 @@
 
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (the dashboard's "good"/brown tier and above) and whose deadline is
-within ``DEADLINE_HOURS``, then opens each negotiation page and bids ``BID_CUT`` (6%) under the base price,
-unless the page's own figures say it is not worth it.
+within ``DEADLINE_HOURS``, then opens each negotiation page and bids 6% under the base price (``BID_CUT``), or
+bids x Bids Average plus a random 1-5% margin when that is lower, unless the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
-Value, less 20%, then less 20% (low) or 5% (high). We bid 6% under that base, not the low end; if other clubs
+Value, less 20%, then less 20% (low) or 5% (high). We bid 6% under that base, or bids x average plus a random 1-5% when that is lower, never below the asking price. If other clubs
 already bid and their average (Scout) is above the high end, the player is skipped. A player nobody
 has bid on yet is skipped too.
 
@@ -20,6 +20,7 @@ Usage::
 """
 
 import os
+import random
 import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -39,10 +40,11 @@ QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good"
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
 MIN_YOUNG_POTENTIAL = "Good"
 MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
-MAX_BID_CAP = 40_000_000  # skip when our bid (6% under the base price) is above this
+MAX_BID_CAP = 40_000_000  # skip when our bid (the 6% price, or bids x average plus a random margin when lower) is above this
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
-BID_CUT = 0.06  # our bid: 6% under the base, near the top of the day-trade range (the 20% low end is not used)
+OVERBID_RANGE = (0.01, 0.05)  # random margin over bids x Bids Average, so our offers are not a fixed pattern
+BID_CUT = 0.06  # standard bid: 6% under the base, near the top of the day-trade range (the 20% low end is not used)
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
 
@@ -67,6 +69,11 @@ def parse_db_deadline(value: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def bid_price(etv: float) -> int:
+    """Standard bid for an Estimated Transfer Value: BID_CUT under the base, rounded to thousands."""
+    return round(etv / 2 * (1 - DAYTRADE_BASE_CUT) * (1 - BID_CUT) / 1000) * 1000
+
+
 def daytrade_range(etv: float) -> tuple[int, int]:
     """Day-trade bid range for an Estimated Transfer Value, rounded to thousands."""
     base = etv / 2 * (1 - DAYTRADE_BASE_CUT)
@@ -74,14 +81,9 @@ def daytrade_range(etv: float) -> tuple[int, int]:
     return round(low / 1000) * 1000, round(high / 1000) * 1000
 
 
-def bid_price(etv: float) -> int:
-    """Our bid for an Estimated Transfer Value: BID_CUT under the base, rounded to thousands."""
-    return round(etv / 2 * (1 - DAYTRADE_BASE_CUT) * (1 - BID_CUT) / 1000) * 1000
-
-
 def decide(
     *, etv: float, asking: float, bids: int, bids_avg: float, funds: float,
-    committed: float, wages_sum: float, wage_roof: float, min_wage: float,
+    committed: float, wages_sum: float, wage_roof: float, min_wage: float, rng=random,
 ) -> tuple[int | None, str]:
     """Decide whether to bid and how much.
 
@@ -95,6 +97,7 @@ def decide(
         wages_sum: Club wages sum.
         wage_roof: Club wage roof.
         min_wage: Player's minimum asked wage.
+        rng: Source of the random margin (``uniform(a, b)``); tests pass a fixed one.
 
     Returns:
         ``(bid, reason)``; ``bid`` is ``None`` when the player is skipped.
@@ -108,7 +111,12 @@ def decide(
         return None, "no bids yet"
     if bids_avg > high:
         return None, f"bids average {bids_avg:,.0f} above day-trade max {high:,}"
-    bid = int(max(bid_price(etv), asking))
+    if bids_avg <= 0:
+        return None, "bids average not readable"
+    # The other clubs' bids add up to bids x average. Bid that plus a small random margin when it is below the
+    # standard 6% price, otherwise the 6% price. Never below the page's own asking price (the minimum the game accepts).
+    total = round(bids * bids_avg * (1 + rng.uniform(*OVERBID_RANGE)) / 1000) * 1000
+    bid = int(max(min(total, bid_price(etv)), asking))
     if bid > MAX_BID_CAP:
         return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
     if bid + committed > funds:

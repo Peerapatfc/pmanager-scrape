@@ -1,10 +1,21 @@
 """Tests for the pure decision logic in main_auto_bid.py."""
 
+import random
 from datetime import date, datetime, timezone
 
 import main_auto_bid as ab
 
-BASE = dict(asking=0, bids=0, bids_avg=0, funds=115_731_850, committed=0,
+
+
+class Fixed3Pct:
+    """Stand-in for ``random``: the margin is always 3%."""
+
+    @staticmethod
+    def uniform(a, b):
+        return 0.03
+
+
+BASE = dict(rng=Fixed3Pct, asking=0, bids=0, bids_avg=0, funds=115_731_850, committed=0,
             wages_sum=10_336_400, wage_roof=12_880_000, min_wage=388_543)
 
 
@@ -18,9 +29,46 @@ def test_bid_price_is_six_percent_under_base():
     assert ab.bid_price(26_396_100) == 9_925_000
 
 
-def test_bids_six_percent_under_base_when_other_bids_are_cheap():
+def test_bids_bids_times_average_plus_margin_when_below_the_six_percent_price():
+    # 3 bids x 3,100,200 = 9,300,600; +3% = 9,579,618 -> 9,580,000 (below the 9,925,000 six-percent price)
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
-    assert bid == 9_925_000
+    assert bid == 9_580_000
+
+
+def test_margin_is_random_between_one_and_five_percent():
+    seen = set()
+    for _ in range(200):
+        bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "rng": random, "bids": 2, "bids_avg": 1_500_000})
+        assert 3_030_000 <= bid <= 3_150_000  # 3,000,000 +1% .. +5%
+        seen.add(bid)
+    assert len(seen) > 5
+
+
+# ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, six-percent price 7,421,000
+ETV_MAX_7_5M = 19_736_842
+
+
+def test_bids_six_percent_price_when_bids_times_average_is_above_it():
+    # 2 bids x 4,000,000 = 8,000,000 is above the six-percent price -> bid that price
+    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 4_000_000})
+    assert bid == 7_421_000
+
+
+def test_bids_a_little_over_even_when_under_the_range():
+    # 2 bids x 1,500,000 = 3,000,000; +3% -> 3,090,000, even though that is under the range's low end
+    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 1_500_000})
+    assert bid == 3_090_000
+
+
+def test_never_bids_below_the_asking_price():
+    # 2 x 400,000 = 800,000 (+3% = 824,000) but the page asks 890,000
+    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 400_000, "asking": 890_000})
+    assert bid == 890_000
+
+
+def test_unreadable_average_is_skipped():
+    bid, why = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 0})
+    assert bid is None and "average" in why
 
 
 def test_skips_when_average_above_max():
@@ -34,16 +82,16 @@ def test_no_bids_is_skipped():
 
 
 def test_asking_above_bid_is_used_and_above_high_skipped():
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "asking": 10_000_000})
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 10_000_000})
     assert bid == 10_000_000
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "asking": 11_000_000})
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 11_000_000})
     assert bid is None and "asking" in why
 
 
 def test_funds_and_wage_roof():
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "committed": 110_000_000})
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 5_000_000, "committed": 112_000_000})
     assert bid is None and "funds" in why
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "wages_sum": 12_800_000})
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 5_000_000, "wages_sum": 12_800_000})
     assert bid is None and "wage roof" in why
 
 
@@ -61,14 +109,14 @@ def test_hours_left_and_num_after():
 
 
 def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> bid 39.95M, just under the 40M cap, so it goes ahead
-    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "bids": 2})
-    assert bid == 39_950_000
-    # ETV 130M -> bid 48.88M, above the 40M cap
-    bid, why = ab.decide(etv=130_000_000, **{**BASE, "bids": 2})
+    # ETV 106.25M -> six-percent price 39.95M. 2 x 19M = 38M, +3% = 39.14M: under the 40M cap, so it goes ahead
+    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "bids": 2, "bids_avg": 19_000_000})
+    assert bid == 39_140_000
+    # ETV 130M -> six-percent price 48.88M. 2 x 30M is above it, so that is the bid, over the 40M cap
+    bid, why = ab.decide(etv=130_000_000, **{**BASE, "bids": 2, "bids_avg": 30_000_000})
     assert bid is None and "cap" in why
-    # bid 9.925M but only 8M available
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "funds": 8_000_000})
+    # bid 9.58M but only 8M available
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200, "funds": 8_000_000})
     assert bid is None and "funds" in why
 
 
