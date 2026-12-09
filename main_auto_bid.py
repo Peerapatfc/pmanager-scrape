@@ -17,11 +17,13 @@ Usage::
 
     python main_auto_bid.py            # dry-run: prints what it would bid
     AUTO_BID_LIVE=true python main_auto_bid.py
+    python main_auto_bid.py --check    # no browser: logs the candidates, writes found=true|false to $GITHUB_OUTPUT
 """
 
 import os
 import random
 import re
+import sys
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -191,13 +193,15 @@ def candidates(now: datetime) -> list[dict]:
     ).gte("forecast_profit", MIN_PROFIT).execute().data or []
     out = []
     for r in rows:
+        # Deadline first, so the skip log below names only listings that end within the window.
+        dl = parse_db_deadline(r.get("deadline"))
+        if not (dl and now < dl <= now + timedelta(minutes=DEADLINE_MINUTES)):
+            continue
         if skip_young_low_potential(r.get("age"), r.get("potential")):
             logger.info("%s: skip, age %s with potential %s (under %d needs %s+).",
                         r.get("name"), r.get("age"), r.get("potential"), YOUNG_AGE, MIN_YOUNG_POTENTIAL)
             continue
-        dl = parse_db_deadline(r.get("deadline"))
-        if dl and now < dl <= now + timedelta(minutes=DEADLINE_MINUTES):
-            out.append({**r, "dl": dl})
+        out.append({**r, "dl": dl})
     return sorted(out, key=lambda r: -float(r["forecast_profit"]))
 
 
@@ -222,15 +226,34 @@ def place_bid(page, amount: int) -> None:
     page.wait_for_load_state("networkidle")
 
 
-def main() -> None:
-    """Scan candidates and bid (or print, in dry-run)."""
+def write_check_output(found: bool) -> None:
+    """Write ``found=true|false`` for the workflow's later steps (``$GITHUB_OUTPUT``; nothing outside Actions)."""
+    path = os.getenv("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"found={'true' if found else 'false'}\n")
+
+
+def main(check: bool = False) -> None:
+    """Scan candidates and bid (or print, in dry-run).
+
+    Args:
+        check: Only report whether there is any candidate (no browser), so the workflow can skip
+            installing Playwright when there is nothing to bid on.
+    """
     config.validate()
     live = os.getenv("AUTO_BID_LIVE", "").lower() == "true"
     max_bids = int(os.getenv("AUTO_BID_MAX", "5"))
     now = datetime.now(timezone.utc)
     todo = candidates(now)
+    mode = "LIVE" if live else "DRY-RUN"
+    if check:
+        mode = "CHECK"
     logger.info("%s mode: %d candidate(s) with profit >= %s ending within %d min.",
-                "LIVE" if live else "DRY-RUN", len(todo), f"{MIN_PROFIT:,}", DEADLINE_MINUTES)
+                mode, len(todo), f"{MIN_PROFIT:,}", DEADLINE_MINUTES)
+    if check:
+        write_check_output(bool(todo))
+        return
     if not todo:
         return
 
@@ -307,4 +330,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(check="--check" in sys.argv[1:])

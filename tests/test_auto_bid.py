@@ -6,7 +6,6 @@ from datetime import date, datetime, timezone
 import main_auto_bid as ab
 
 
-
 class Fixed3Pct:
     """Stand-in for ``random``: the margin is always 3%."""
 
@@ -130,6 +129,46 @@ def test_young_low_potential_is_skipped():
     assert not ab.skip_young_low_potential(18, "Very Good")
     assert not ab.skip_young_low_potential(20, "Low")  # 20 and over is not checked
     assert not ab.skip_young_low_potential(None, "Low")
+
+
+def test_candidates_logs_young_skip_only_inside_the_window(monkeypatch, caplog):
+    # Game clock = UTC in December, so naive deadlines below are UTC.
+    rows = [
+        {"name": "Later", "age": 17, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 15:53:00"},
+        {"name": "Young", "age": 17, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 12:30:00"},
+        {"name": "Buy", "age": 25, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 12:40:00"},
+    ]
+
+    class Query:
+        data = rows
+
+        def select(self, *a): return self
+        def gte(self, *a): return self
+        def execute(self): return self
+
+    class FakeDb:
+        client = type("C", (), {"table": lambda self, name: Query()})()
+
+    monkeypatch.setattr(ab, "SupabaseManager", FakeDb)
+    caplog.set_level("INFO")
+    out = ab.candidates(datetime(2026, 12, 9, 12, 16, tzinfo=timezone.utc))
+    assert [r["name"] for r in out] == ["Buy"]
+    assert "Young: skip" in caplog.text and "Later" not in caplog.text
+
+
+def test_check_mode_writes_output_and_never_opens_a_browser(monkeypatch, tmp_path):
+    out = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setattr(ab.config, "validate", lambda: None)
+    def no_browser(**kwargs):
+        raise AssertionError("browser started in check mode")
+
+    monkeypatch.setattr(ab, "BaseScraper", no_browser)
+    for todo, want in (([], "found=false"), ([{"name": "Buy"}], "found=true")):
+        monkeypatch.setattr(ab, "candidates", lambda now, todo=todo: todo)
+        out.write_text("")
+        ab.main(check=True)
+        assert out.read_text().strip() == want
 
 
 DAVID = """LAST 10 TRANSFERS

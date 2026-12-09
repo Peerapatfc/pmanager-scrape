@@ -36,10 +36,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Install Playwright browsers
-        run: |
-          playwright install --with-deps chromium
-
       - name: Create .env file
         run: |
           echo "PM_USERNAME=${{ secrets.PM_USERNAME }}" > .env
@@ -48,7 +44,19 @@ jobs:
           echo "SUPABASE_KEY=${{ secrets.SUPABASE_KEY }}" >> .env
           chmod 600 .env
 
+      # Supabase only, no browser: most runs have nothing ending within the window, so they skip the
+      # Playwright install (up to a few minutes) and the bid step.
+      - name: Check candidates
+        id: check
+        run: python main_auto_bid.py --check
+
+      - name: Install Playwright browsers
+        if: steps.check.outputs.found == 'true'
+        run: |
+          playwright install --with-deps chromium
+
       - name: Run Auto-Bid
+        if: steps.check.outputs.found == 'true'
         env:
           AUTO_BID_LIVE: ${{ vars.AUTO_BID_LIVE }}
         run: python main_auto_bid.py
