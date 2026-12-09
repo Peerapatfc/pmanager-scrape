@@ -105,6 +105,7 @@ def test_parse_db_deadline_reads_naive_as_lisbon():
 
 def test_hours_left_and_num_after():
     assert ab.hours_left("DEADLINE\n6 hours 49 minutes\nToday at 23:20") == 6 + 49 / 60
+    assert ab.hours_left("DEADLINE\n35 minutes\nToday at 23:20") == 35 / 60
     assert ab.num_after("Available Funds 115.731.850 baht", "Available Funds") == 115_731_850
 
 

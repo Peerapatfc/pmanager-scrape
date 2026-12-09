@@ -2,7 +2,7 @@
 
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (the dashboard's "good"/brown tier and above) and whose deadline is
-within ``DEADLINE_HOURS``, then opens each negotiation page and bids 6% under the base price (``BID_CUT``), or
+within ``DEADLINE_MINUTES``, then opens each negotiation page and bids 6% under the base price (``BID_CUT``), or
 bids x Bids Average plus a random 1-5% margin when that is lower, unless the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
@@ -34,7 +34,7 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
-DEADLINE_HOURS = 6
+DEADLINE_MINUTES = 40
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
@@ -196,7 +196,7 @@ def candidates(now: datetime) -> list[dict]:
                         r.get("name"), r.get("age"), r.get("potential"), YOUNG_AGE, MIN_YOUNG_POTENTIAL)
             continue
         dl = parse_db_deadline(r.get("deadline"))
-        if dl and now < dl <= now + timedelta(hours=DEADLINE_HOURS):
+        if dl and now < dl <= now + timedelta(minutes=DEADLINE_MINUTES):
             out.append({**r, "dl": dl})
     return sorted(out, key=lambda r: -float(r["forecast_profit"]))
 
@@ -229,8 +229,8 @@ def main() -> None:
     max_bids = int(os.getenv("AUTO_BID_MAX", "5"))
     now = datetime.now(timezone.utc)
     todo = candidates(now)
-    logger.info("%s mode: %d candidate(s) with profit >= %s ending within %dh.",
-                "LIVE" if live else "DRY-RUN", len(todo), f"{MIN_PROFIT:,}", DEADLINE_HOURS)
+    logger.info("%s mode: %d candidate(s) with profit >= %s ending within %d min.",
+                "LIVE" if live else "DRY-RUN", len(todo), f"{MIN_PROFIT:,}", DEADLINE_MINUTES)
     if not todo:
         return
 
@@ -254,7 +254,7 @@ def main() -> None:
                     continue
                 text = page.inner_text("body")
                 left = hours_left(text)
-                if left is not None and left > DEADLINE_HOURS:
+                if left is not None and left * 60 > DEADLINE_MINUTES:
                     logger.info("%s: skip, %.1f h left on the page.", name, left)
                     continue
                 if left is None and c["dl"] <= datetime.now(timezone.utc):
