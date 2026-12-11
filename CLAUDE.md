@@ -282,7 +282,7 @@ pnpm start       # Start production server
 | Bot Scout | `bot_scout.yml` | Fri 4 AM UTC | Full league traversal for BOT teams |
 | Bot Evaluate | `bot_evaluate.yml` | Daily 2 AM UTC | Evaluate batch of ~2,200 players |
 | Scraper | `scraper.yml` | Scheduled | Full transfer market scrape |
-| Auto-Bid | `auto_bid.yml` | External: Cloudflare Worker `dispatcher` every 30 min (:15, :45), `workflow_dispatch` only | Bid on high-profit listings ending within 40 min; bid 6% under base, or bids x average + random 1-5% when lower (dry-run unless `AUTO_BID_LIVE=true`) |
+| Auto-Bid | `auto_bid.yml` | External: Cloudflare Worker `dispatcher` every 30 min (:15, :45), `workflow_dispatch` only | Bid on high-profit listings ending within 40 min (ETV above 12M, up to 40M or funds/4 above 160M funds); bid 6% under base, or bids x average + random 1-5% when lower (dry-run unless `AUTO_BID_LIVE=true`) |
 | Market Analysis | `market_analysis.yml` | Scheduled | Generate Telegram alerts |
 | Final Prices | `final_prices.yml` | Hourly | Update historical sale prices |
 | Opponent Scout | `opponent_scout.yml` | Manual | Analyze specific opponents |

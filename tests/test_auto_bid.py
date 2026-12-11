@@ -108,12 +108,35 @@ def test_hours_left_and_num_after():
     assert ab.num_after("Available Funds 115.731.850 baht", "Available Funds") == 115_731_850
 
 
+def test_etv_must_be_above_the_minimum():
+    for etv in (12_000_000, 11_999_000):
+        bid, why = ab.decide(etv=etv, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
+        assert bid is None and "not above" in why
+    bid, _ = ab.decide(etv=12_001_000, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
+    assert bid is not None
+
+
+def test_etv_limit_follows_the_funds():
+    assert ab.max_etv(50_000_000) == 40_000_000
+    assert ab.max_etv(160_000_000) == 40_000_000
+    assert ab.max_etv(200_000_000) == 50_000_000
+    # ETV 45M is over the 40M floor at 115M funds, fine at 200M funds (limit 50M)
+    bid, why = ab.decide(etv=45_000_000, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
+    assert bid is None and "limit" in why
+    bid, _ = ab.decide(etv=45_000_000, **{**BASE, "funds": 200_000_000, "bids": 2, "bids_avg": 5_000_000})
+    assert bid is not None
+    # money already committed this run lowers the limit: 200M - 60M = 140M -> back to 40M
+    bid, why = ab.decide(etv=45_000_000, **{**BASE, "funds": 200_000_000, "committed": 60_000_000,
+                                            "bids": 2, "bids_avg": 5_000_000})
+    assert bid is None and "limit" in why
+
+
 def test_skips_when_bid_above_cap_or_funds():
     # ETV 106.25M -> six-percent price 39.95M. 2 x 19M = 38M, +3% = 39.14M: under the 40M cap, so it goes ahead
-    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "bids": 2, "bids_avg": 19_000_000})
+    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 19_000_000})
     assert bid == 39_140_000
     # ETV 130M -> six-percent price 48.88M. 2 x 30M is above it, so that is the bid, over the 40M cap
-    bid, why = ab.decide(etv=130_000_000, **{**BASE, "bids": 2, "bids_avg": 30_000_000})
+    bid, why = ab.decide(etv=130_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 30_000_000})
     assert bid is None and "cap" in why
     # bid 9.58M but only 8M available
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200, "funds": 8_000_000})

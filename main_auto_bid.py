@@ -43,6 +43,9 @@ YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
 MIN_YOUNG_POTENTIAL = "Good"
 MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
 MAX_BID_CAP = 40_000_000  # skip when our bid (the 6% price, or bids x average plus a random margin when lower) is above this
+ETV_MIN = 12_000_000  # skip players whose Estimated Transfer Value is not above this
+ETV_MAX_FLOOR = 40_000_000  # highest Estimated Transfer Value we go for while money is short ...
+ETV_FUNDS_DIVISOR = 4  # ... once funds / 4 is higher than the floor (funds above 160M), the limit is funds / 4
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
 OVERBID_RANGE = (0.01, 0.05)  # random margin over bids x Bids Average, so our offers are not a fixed pattern
@@ -71,6 +74,11 @@ def parse_db_deadline(value: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def max_etv(funds: float) -> float:
+    """Highest Estimated Transfer Value worth chasing for the money we have: 40M, or funds / 4 when that is more."""
+    return max(ETV_MAX_FLOOR, funds / ETV_FUNDS_DIVISOR)
+
+
 def bid_price(etv: float) -> int:
     """Standard bid for an Estimated Transfer Value: BID_CUT under the base, rounded to thousands."""
     return round(etv / 2 * (1 - DAYTRADE_BASE_CUT) * (1 - BID_CUT) / 1000) * 1000
@@ -95,7 +103,7 @@ def decide(
         bids: Number of bids so far.
         bids_avg: Average of the other clubs' bids (Scout), 0 when none.
         funds: Available Funds on the page.
-        committed: Total already bid earlier in this run.
+        committed: Total already bid earlier in this run (taken off the funds when limiting the ETV).
         wages_sum: Club wages sum.
         wage_roof: Club wage roof.
         min_wage: Player's minimum asked wage.
@@ -106,6 +114,11 @@ def decide(
     """
     if etv <= 0:
         return None, "no Estimated Transfer Value"
+    if etv <= ETV_MIN:
+        return None, f"Estimated Transfer Value {etv:,.0f} not above {ETV_MIN:,}"
+    etv_limit = max_etv(funds - committed)
+    if etv > etv_limit:
+        return None, f"Estimated Transfer Value {etv:,.0f} above the {etv_limit:,.0f} limit for the funds"
     low, high = daytrade_range(etv)
     if asking > high:
         return None, f"asking {asking:,.0f} above day-trade max {high:,}"
