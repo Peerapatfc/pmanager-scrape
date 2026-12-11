@@ -11,7 +11,7 @@ already bid and their average (Scout) is above the high end, the player is skipp
 has bid on yet is skipped too.
 
 Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
-spending is tracked across the run, and at most ``AUTO_BID_MAX`` bids are placed per run.
+spending is tracked across the run, so the number of bids per run is limited only by the funds left.
 
 Usage::
 
@@ -256,7 +256,6 @@ def main(check: bool = False) -> None:
     """
     config.validate()
     live = os.getenv("AUTO_BID_LIVE", "").lower() == "true"
-    max_bids = int(os.getenv("AUTO_BID_MAX", "5"))
     now = datetime.now(timezone.utc)
     todo = candidates(now)
     mode = "LIVE" if live else "DRY-RUN"
@@ -278,9 +277,6 @@ def main(check: bool = False) -> None:
         page = scraper.page
         page.on("dialog", lambda d: d.accept())
         for c in todo:
-            if placed >= max_bids:
-                logger.info("Reached AUTO_BID_MAX=%d, stopping.", max_bids)
-                break
             name, url = c["name"], f"{BASE_URL}/comprar_jog_lista.asp?jg_id={c['id']}"
             try:
                 page.goto(url)
