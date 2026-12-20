@@ -70,7 +70,7 @@ def test_unreadable_average_is_skipped():
 
 
 def test_skips_when_average_above_max():
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 12_000_000})
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 14_000_000})
     assert bid is None and "bids average" in why
 
 
@@ -80,12 +80,14 @@ def test_no_bids_is_skipped():
 
 
 def test_asking_up_to_half_the_etv_is_used_and_above_it_skipped():
-    # ETV 26,396,100: day-trade max is 10.03M, half the ETV is 13.198M
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 10_000_000})
-    assert bid == 10_000_000
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 13_000_000})
-    assert bid == 13_000_000  # above the day-trade max, still within half the ETV
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 13_300_000})
+    # ETV 26,396,100: day-trade max is 10.03M, half the ETV is 13.198M. Others' average is never below the asking price.
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_000_000, "asking": 10_000_000})
+    assert bid == 10_300_000  # 10M +3%
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 12_000_000, "asking": 12_000_000})
+    assert bid == 12_360_000  # above the day-trade max, within half the ETV
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_000_000, "asking": 13_000_000})
+    assert bid == 13_198_000  # 13M +3% is over half the ETV -> capped
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_300_000, "asking": 13_300_000})
     assert bid is None and "half the Estimated Transfer Value" in why
 
 

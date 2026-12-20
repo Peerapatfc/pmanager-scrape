@@ -7,7 +7,7 @@ Estimated Transfer Value (``max_bid``), unless the page's own figures say it is 
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). We bid bids x average plus a random 1-5%, never above half the Estimated Transfer Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
-already bid and their average (Scout) is above the high end, the player is skipped. A player nobody
+already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
 has bid on yet is skipped too.
 
 Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
@@ -126,8 +126,8 @@ def decide(
         return None, f"asking {asking:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
     if bids == 0:
         return None, "no bids yet"
-    if bids_avg > high:
-        return None, f"bids average {bids_avg:,.0f} above day-trade max {high:,}"
+    if bids_avg > ceiling:
+        return None, f"bids average {bids_avg:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
     if bids_avg <= 0:
         return None, "bids average not readable"
     # The other clubs' bids add up to bids x average. Bid that plus a small random margin, but never above half the
