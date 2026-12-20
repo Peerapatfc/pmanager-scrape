@@ -125,7 +125,8 @@ def main() -> None:
 
         # Player pages are plain HTML, so a few threads fetch them at once.
         # PM_WORKERS=1 is the sequential fallback if the site starts refusing requests.
-        workers = int(os.getenv("PM_WORKERS", "4"))
+        # Requests are also spaced PM_REQUEST_DELAY seconds apart in total (see TransferScraper).
+        workers = int(os.getenv("PM_WORKERS", "2"))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for details in pool.map(process, player_ids):
                 if details:

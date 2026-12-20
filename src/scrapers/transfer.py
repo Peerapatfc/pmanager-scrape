@@ -5,7 +5,9 @@ Provides :class:`TransferScraper` which walks the global transfer market,
 collects player IDs, and extracts per-player financial and skill data.
 """
 
+import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -46,6 +48,10 @@ RATE_LIMIT_BACKOFF: tuple[float, ...] = (5.0, 15.0, 45.0)
 RATE_LIMIT_MAX_WAIT: float = 120.0
 
 
+#: Minimum seconds between two HTTP requests across all threads (``PM_REQUEST_DELAY`` overrides).
+REQUEST_MIN_INTERVAL: float = float(os.getenv("PM_REQUEST_DELAY", "0.7"))
+
+
 def _retry_after(resp: Any) -> float | None:
     """Seconds from a numeric ``Retry-After`` header, or ``None``."""
     try:
@@ -68,6 +74,23 @@ class TransferScraper(BaseScraper):
         "&reflexos_op=%3E&reflexos=Any&agilidade_op=%3E&agilidade=Any&B1=Pesquisar&field=&pid=1"
         "&sort=0&pv=1&qual_op=%3E&qual=Any&talento=Any"
     )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.min_interval: float = REQUEST_MIN_INTERVAL
+        self._throttle_lock = threading.Lock()
+        self._next_request_at = 0.0
+
+    def _throttle(self) -> None:
+        """Space HTTP requests at least ``min_interval`` apart, whichever thread sends them."""
+        if self.min_interval <= 0:
+            return
+        with self._throttle_lock:
+            now = time.monotonic()
+            start = max(now, self._next_request_at)
+            self._next_request_at = start + self.min_interval
+        if start > now:
+            time.sleep(start - now)
 
     @classmethod
     def criteria_search_urls(cls) -> list[str]:
@@ -123,6 +146,7 @@ class TransferScraper(BaseScraper):
         """
         if self.http is not None:
             for attempt in range(len(RATE_LIMIT_BACKOFF) + 1):
+                self._throttle()
                 resp = self.http.get(url, timeout=30)
                 if resp.status_code != 429:
                     break

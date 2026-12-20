@@ -18,6 +18,7 @@ def _resp(status: int, text: str = "<html>ok</html>", headers: dict | None = Non
 
 def _scraper(responses: list) -> TransferScraper:
     s = TransferScraper(base_url="https://www.pmanager.org")
+    s.min_interval = 0  # no spacing here; test_requests_are_spaced covers it
     s.http = MagicMock()
     s.http.get.side_effect = responses
     return s
@@ -56,3 +57,15 @@ def test_other_errors_do_not_retry(sleeps):
         s._fetch_html("u")
     assert not isinstance(exc.value, RateLimitError)
     assert sleeps == []
+
+
+def test_requests_are_spaced(monkeypatch):
+    now = [100.0]
+    slept: list = []
+    monkeypatch.setattr(transfer.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(transfer.time, "sleep", lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)))
+    s = _scraper([_resp(200)] * 3)
+    s.min_interval = 0.5
+    for _ in range(3):
+        s._fetch_html("u")
+    assert slept == [0.5, 0.5]  # first request goes straight out
