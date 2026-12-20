@@ -11,6 +11,7 @@ Usage::
 """
 
 import json
+import sys
 from datetime import datetime
 
 from src.config import config
@@ -34,6 +35,12 @@ def main() -> None:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
 
         info = scraper.get_team_info()
+
+        # Every field "N/A" means the page layout changed or the login failed: saving that would
+        # overwrite the stored row with nothing, so fail the run instead.
+        if all(v == "N/A" for k, v in info.items() if not k.endswith("_int")):
+            logger.error("No team info found on the page (layout changed or logged out). Not saving.")
+            sys.exit(1)
 
         logger.info("=" * 50)
         logger.info("TEAM INFORMATION")

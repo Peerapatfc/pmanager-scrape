@@ -41,6 +41,31 @@ class TeamInfoScraper(BaseScraper):
                     return value_td.get_text(strip=True, separator=" ")
         return "N/A"
 
+    @staticmethod
+    def _redesigned_values(soup: BeautifulSoup) -> dict[str, str]:
+        """Label -> value pairs from the redesigned ``info.asp`` (``inf-*`` classes).
+
+        Covers the ``inf-fact`` and ``inf-cell`` key/value pairs, plus the team name
+        (``h1.inf-hero__name``) and available funds (``.inf-money__v``), which have no label cell.
+        """
+        values: dict[str, str] = {}
+        for box, key_cls, val_cls in (
+            ("inf-fact", "inf-fact__k", "inf-fact__v"),
+            ("inf-cell", "inf-cell__k", "inf-cell__v"),
+        ):
+            for node in soup.find_all(class_=box):
+                k = node.find(class_=key_cls)
+                v = node.find(class_=val_cls)
+                if k and v:
+                    values.setdefault(k.get_text(strip=True).lower(), v.get_text(" ", strip=True))
+        name = soup.find("h1", class_="inf-hero__name")
+        if name:
+            values["name"] = name.get_text(strip=True)
+        money = soup.find(class_="inf-money__v")
+        if money:
+            values["available funds"] = money.get_text(" ", strip=True)
+        return values
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -59,7 +84,7 @@ class TeamInfoScraper(BaseScraper):
         self.page.wait_for_load_state("networkidle")
 
         try:
-            self.page.wait_for_selector("table.table_border", timeout=5000)
+            self.page.wait_for_selector(".inf-fact, table.table_border", timeout=5000)
         except Exception as e:
             logger.debug("Timeout waiting for team info table: %s", e)
 
@@ -67,21 +92,26 @@ class TeamInfoScraper(BaseScraper):
         soup = BeautifulSoup(content, "html.parser")
 
         info: dict[str, Any] = {}
+        new = self._redesigned_values(soup)
 
-        info["manager"] = self._extract_value(soup, "Manager")
-        info["team_name"] = self._extract_value(soup, "Name")
-        info["available_funds"] = self._extract_value(soup, "Available Funds")
-        info["financial_situation"] = self._extract_value(soup, "Financial Situation")
-        info["wage_average"] = self._extract_value(soup, "Wage Average")
-        info["wages_sum"] = self._extract_value(soup, "Wages Sum")
-        info["wage_roof"] = self._extract_value(soup, "Wage Roof of Club")
-        info["academy"] = self._extract_value(soup, "Academy")
-        info["players_count"] = self._extract_value(soup, "Players")
-        info["age_average"] = self._extract_value(soup, "Age Average")
-        info["players_value"] = self._extract_value(soup, "Players Value")
-        info["team_reputation"] = self._extract_value(soup, "Team Reputation")
-        info["current_division"] = self._extract_value(soup, "Current Division")
-        info["fan_club_size"] = self._extract_value(soup, "Fan Club Size")
+        def _value(label: str) -> str:
+            # Redesigned page first, then the old table layout.
+            return new.get(label.lower()) or self._extract_value(soup, label)
+
+        info["manager"] = _value("Manager")
+        info["team_name"] = _value("Name")
+        info["available_funds"] = _value("Available Funds")
+        info["financial_situation"] = _value("Financial Situation")
+        info["wage_average"] = _value("Wage Average")
+        info["wages_sum"] = _value("Wages Sum")
+        info["wage_roof"] = _value("Wage Roof of Club")
+        info["academy"] = _value("Academy")
+        info["players_count"] = _value("Players")
+        info["age_average"] = _value("Age Average")
+        info["players_value"] = _value("Players Value")
+        info["team_reputation"] = _value("Team Reputation")
+        info["current_division"] = _value("Current Division")
+        info["fan_club_size"] = _value("Fan Club Size")
 
         # Parse numeric currency fields (strip any trailing "+X" bonus amounts)
         currency_fields = [
