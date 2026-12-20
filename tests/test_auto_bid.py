@@ -14,7 +14,7 @@ class Fixed3Pct:
         return 0.03
 
 
-BASE = dict(rng=Fixed3Pct, asking=1, bids=0, bids_avg=0, funds=115_731_850, committed=0,
+BASE = dict(rng=Fixed3Pct, asking=0, bids=0, bids_avg=0, funds=115_731_850, committed=0,
             wages_sum=10_336_400, wage_roof=12_880_000, min_wage=388_543)
 
 
@@ -216,6 +216,12 @@ def test_recent_sales_from_transfer_compare_page():
     assert ab.recent_sales("no list here", date(2026, 12, 4)) is None
 
 
-def test_unreadable_asking_price_is_skipped():
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 2, "bids_avg": 3_000_000, "asking": 0})
+def test_missing_asking_price_is_skipped():
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 2, "bids_avg": 3_000_000, "asking": None})
     assert bid is None and "asking price not readable" in why
+
+
+def test_zero_asking_price_is_a_real_price():
+    # Damien Kotchasarn on the site: asking 0 baht, 3 bids, average 19,940,400, ETV 46,782,050 -> half the ETV caps the bid
+    bid, _ = ab.decide(etv=46_782_050, **{**BASE, "funds": 263_433_900, "asking": 0, "bids": 3, "bids_avg": 19_940_400})
+    assert bid == 23_391_000

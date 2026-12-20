@@ -91,14 +91,14 @@ def daytrade_range(etv: float) -> tuple[int, int]:
 
 
 def decide(
-    *, etv: float, asking: float, bids: int, bids_avg: float, funds: float,
+    *, etv: float, asking: float | None, bids: int, bids_avg: float, funds: float,
     committed: float, wages_sum: float, wage_roof: float, min_wage: float, rng=random,
 ) -> tuple[int | None, str]:
     """Decide whether to bid and how much.
 
     Args:
         etv: Estimated Transfer Value from the page.
-        asking: "Asking Price for Bid" from the page.
+        asking: "Asking Price for Bid" from the page; ``None`` when the page does not show it, 0 when it shows "0 baht".
         bids: Number of bids so far.
         bids_avg: Average of the other clubs' bids (Scout), 0 when none.
         funds: Available Funds on the page.
@@ -119,7 +119,7 @@ def decide(
     if etv > etv_limit:
         return None, f"Estimated Transfer Value {etv:,.0f} above the {etv_limit:,.0f} limit for the funds"
     low, high = daytrade_range(etv)
-    if asking <= 0:
+    if asking is None:  # label missing on the page; a listed "0 baht" is a real asking price (seller set no minimum)
         return None, "asking price not readable"
     ceiling = max_bid(etv)
     if asking > ceiling:  # the bid cannot be below the asking price nor above half the ETV
@@ -296,9 +296,10 @@ def main(check: bool = False) -> None:
                     continue
                 soup = BeautifulSoup(page.content(), "html.parser")
                 stat = lambda *labels: next((v for v in (read_stat(soup, lb) for lb in labels) if v is not None), None)  # noqa: E731
+                asking_txt = stat("Asking Price for Bid")
                 bid, why = decide(
                     etv=clean_currency(stat("Estimated Transfer Value") or "0"),
-                    asking=clean_currency(stat("Asking Price for Bid") or "0"),
+                    asking=clean_currency(asking_txt) if asking_txt is not None else None,
                     bids=int(clean_currency(stat("Bids") or "0")),
                     bids_avg=clean_currency(stat("Bids Average (Scout)", "Average of the other clubs' bids (Scout)") or "0"),
                     funds=num_after(text, "Available Funds"),
