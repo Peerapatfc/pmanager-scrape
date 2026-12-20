@@ -9,6 +9,11 @@ name: Auto-Bid
 # (Settings > Secrets and variables > Actions > Variables).
 on:
   workflow_dispatch:
+    inputs:
+      deadline_minutes:
+        description: "Test run: look this many minutes ahead (e.g. 720). Forces dry-run, never bids. Leave empty for the normal run."
+        required: false
+        default: ""
 
 concurrency:
   group: auto-bid
@@ -48,6 +53,8 @@ jobs:
       # Playwright install (up to a few minutes) and the bid step.
       - name: Check candidates
         id: check
+        env:
+          AUTO_BID_DEADLINE_MINUTES: ${{ inputs.deadline_minutes }}
         run: python main_auto_bid.py --check
 
       - name: Install Playwright browsers
@@ -58,7 +65,9 @@ jobs:
       - name: Run Auto-Bid
         if: steps.check.outputs.found == 'true'
         env:
-          AUTO_BID_LIVE: ${{ vars.AUTO_BID_LIVE }}
+          # A manual run with deadline_minutes is always a dry-run, whatever AUTO_BID_LIVE says.
+          AUTO_BID_LIVE: ${{ inputs.deadline_minutes && 'false' || vars.AUTO_BID_LIVE }}
+          AUTO_BID_DEADLINE_MINUTES: ${{ inputs.deadline_minutes }}
         run: python main_auto_bid.py
 
       # Optional dead-man switch: set the HEALTHCHECK_URL_AUTO_BID secret (e.g. a healthchecks.io ping URL).

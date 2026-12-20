@@ -36,7 +36,7 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
-DEADLINE_MINUTES = 40
+DEADLINE_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 40)  # the env var is for manual test runs only (see auto_bid.yml)
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
