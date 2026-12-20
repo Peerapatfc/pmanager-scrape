@@ -14,7 +14,7 @@ class Fixed3Pct:
         return 0.03
 
 
-BASE = dict(rng=Fixed3Pct, asking=0, bids=0, bids_avg=0, funds=115_731_850, committed=0,
+BASE = dict(rng=Fixed3Pct, asking=1, bids=0, bids_avg=0, funds=115_731_850, committed=0,
             wages_sum=10_336_400, wage_roof=12_880_000, min_wage=388_543)
 
 
@@ -23,13 +23,12 @@ def test_daytrade_range_matches_extension():
     assert ab.daytrade_range(26_396_100) == (8_447_000, 10_031_000)
 
 
-def test_bid_price_is_six_percent_under_base():
-    # base 10_558_440 (half the ETV, less 20%), less 6% -> 9_925_000
-    assert ab.bid_price(26_396_100) == 9_925_000
+def test_max_bid_is_half_the_etv():
+    assert ab.max_bid(26_396_100) == 13_198_000
 
 
-def test_bids_bids_times_average_plus_margin_when_below_the_six_percent_price():
-    # 3 bids x 3,100,200 = 9,300,600; +3% = 9,579,618 -> 9,580,000 (below the 9,925,000 six-percent price)
+def test_bids_bids_times_average_plus_margin_when_below_half_the_etv():
+    # 3 bids x 3,100,200 = 9,300,600; +3% = 9,579,618 -> 9,580,000 (below half the ETV, 13,198,000)
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
     assert bid == 9_580_000
 
@@ -43,14 +42,14 @@ def test_margin_is_random_between_one_and_five_percent():
     assert len(seen) > 5
 
 
-# ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, six-percent price 7,421,000
+# ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, half the ETV 9,868,000
 ETV_MAX_7_5M = 19_736_842
 
 
-def test_bids_six_percent_price_when_bids_times_average_is_above_it():
-    # 2 bids x 4,000,000 = 8,000,000 is above the six-percent price -> bid that price
-    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 4_000_000})
-    assert bid == 7_421_000
+def test_bid_is_capped_at_half_the_etv():
+    # 2 bids x 5,000,000 = 10,000,000; +3% = 10,300,000 is above half the ETV -> bid 9,868,000
+    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
+    assert bid == 9_868_000
 
 
 def test_bids_a_little_over_even_when_under_the_range():
@@ -80,11 +79,14 @@ def test_no_bids_is_skipped():
     assert bid is None and why == "no bids yet"
 
 
-def test_asking_above_bid_is_used_and_above_high_skipped():
+def test_asking_up_to_half_the_etv_is_used_and_above_it_skipped():
+    # ETV 26,396,100: day-trade max is 10.03M, half the ETV is 13.198M
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 10_000_000})
     assert bid == 10_000_000
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 11_000_000})
-    assert bid is None and "asking" in why
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 13_000_000})
+    assert bid == 13_000_000  # above the day-trade max, still within half the ETV
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 1_000_000, "asking": 13_300_000})
+    assert bid is None and "half the Estimated Transfer Value" in why
 
 
 def test_funds_and_wage_roof():
@@ -132,10 +134,10 @@ def test_etv_limit_follows_the_funds():
 
 
 def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> six-percent price 39.95M. 2 x 19M = 38M, +3% = 39.14M: under the 40M cap, so it goes ahead
+    # ETV 106.25M -> half the ETV 53.1M. 2 x 19M = 38M, +3% = 39.14M: under the 40M cap, so it goes ahead
     bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 19_000_000})
     assert bid == 39_140_000
-    # ETV 130M -> six-percent price 48.88M. 2 x 30M is above it, so that is the bid, over the 40M cap
+    # ETV 130M -> half the ETV 65M. 2 x 30M +3% = 61.8M is under it, so that is the bid, over the 40M cap
     bid, why = ab.decide(etv=130_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 30_000_000})
     assert bid is None and "cap" in why
     # bid 9.58M but only 8M available
@@ -210,3 +212,8 @@ def test_recent_sales_from_transfer_compare_page():
     assert ab.recent_sales(DAVID, date(2026, 12, 4)) == []  # nothing in the last year
     assert ab.recent_sales(DAVID, date(2023, 12, 4)) == [106_250_000]
     assert ab.recent_sales("no list here", date(2026, 12, 4)) is None
+
+
+def test_unreadable_asking_price_is_skipped():
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 2, "bids_avg": 3_000_000, "asking": 0})
+    assert bid is None and "asking price not readable" in why
