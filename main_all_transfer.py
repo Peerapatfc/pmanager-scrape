@@ -15,6 +15,8 @@ Usage::
 """
 
 import os
+import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -25,8 +27,12 @@ from src import constants
 from src.config import config
 from src.core.logger import logger
 from src.core.utils import clean_currency, parse_deadline
-from src.scrapers.transfer import TransferScraper
+from src.scrapers.transfer import RateLimitError, TransferScraper, meets_scrape_criteria
 from src.services.supabase_client import SupabaseManager
+
+
+#: Consecutive rate-limited players (after retries) that abort the run.
+RATE_LIMIT_ABORT_STREAK = 5
 
 
 def main() -> None:
@@ -37,20 +43,51 @@ def main() -> None:
     scraper.start(headless=config.HEADLESS_MODE)
 
     all_results = []
+    rate_limited = False
 
     try:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
 
         scraper.enable_http()  # login done in the browser; pages are then fetched over HTTP
         logger.info("Starting 'All Players' Scrape...")
-        player_ids = scraper.search_transfer_list(max_pages=150)
+        # Only players with quality above Good OR potential above Passable (two searches, merged).
+        player_ids = []
+        for url in scraper.criteria_search_urls():
+            player_ids.extend(scraper.search_transfer_list(search_url=url, max_pages=150))
+        player_ids = list(dict.fromkeys(player_ids))
+        logger.info("Players matching quality/potential criteria: %d", len(player_ids))
+
+        # Circuit breaker: once the site keeps refusing (429 after retries) on several players in a
+        # row, stop hammering it and fail the run instead of saving a near-empty result.
+        lock = threading.Lock()
+        abort = threading.Event()
+        streak = 0
 
         def process(pid: str) -> dict | None:
+            nonlocal streak
+            if abort.is_set():
+                return None
             logger.info("Get details: %s", pid)
             try:
                 details = scraper.get_player_details(pid)
+                with lock:
+                    streak = 0
+            except RateLimitError as e:
+                logger.error("Failed to get details for player %s: %s", pid, e)
+                with lock:
+                    streak += 1
+                    if streak >= RATE_LIMIT_ABORT_STREAK:
+                        abort.set()
+                return None
             except Exception as e:
                 logger.error("Failed to get details for player %s: %s", pid, e)
+                return None
+
+            # The site's search is the coarse filter; confirm on the real tiers.
+            if not meets_scrape_criteria(details.get("Quality"), details.get("Potential")):
+                logger.info(
+                    "Skip %s: quality=%s potential=%s", pid, details.get("Quality"), details.get("Potential")
+                )
                 return None
 
             # Calculate market metrics
@@ -94,10 +131,20 @@ def main() -> None:
                 if details:
                     all_results.append(details)
 
+        if abort.is_set():
+            logger.error(
+                "Aborting: %d rate-limited players in a row. Not saving %d partial results.",
+                RATE_LIMIT_ABORT_STREAK, len(all_results),
+            )
+            rate_limited = True
+
     except Exception as e:
         logger.error("Global scraper error: %s", e, exc_info=True)
     finally:
         scraper.stop()
+
+    if rate_limited:
+        sys.exit(1)
 
     if not all_results:
         logger.warning("No results found.")

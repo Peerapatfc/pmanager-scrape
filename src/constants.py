@@ -70,3 +70,19 @@ DEFAULT_PAGE_SIZE: int = 50
 
 DEBOUNCE_MS: int = 500
 """Debounce delay (milliseconds) for search input in the dashboard."""
+
+# ---------------------------------------------------------------------------
+# All-transfer scrape: which listed players are worth fetching
+# ---------------------------------------------------------------------------
+
+TIERS: tuple[str, ...] = (
+    "Terrible", "Very Bad", "Bad", "Low", "Passable",
+    "Good", "Very Good", "Excellent", "Formidable", "World Class",
+)
+"""Quality / Potential tiers, weakest first. Position + 1 is the site's 1-10 search value."""
+
+SCRAPE_QUALITY_ABOVE: str = "Good"
+"""Keep players whose quality is above this tier ..."""
+
+SCRAPE_POTENTIAL_ABOVE: str = "Passable"
+"""... or whose potential is above this tier."""

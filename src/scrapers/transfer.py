@@ -6,10 +6,12 @@ collects player IDs, and extracts per-player financial and skill data.
 """
 
 import re
+import time
 from typing import Any
 
 from bs4 import BeautifulSoup
 
+from src import constants
 from src.core.logger import logger
 from src.core.utils import (
     clean_currency,
@@ -19,6 +21,37 @@ from src.core.utils import (
     read_stat,
 )
 from src.scrapers.base import BaseScraper
+
+
+def tier_rank(tier: str | None) -> int:
+    """Index of ``tier`` in :data:`constants.TIERS`, or ``-1`` when missing or unknown."""
+    name = (tier or "").strip()
+    return constants.TIERS.index(name) if name in constants.TIERS else -1
+
+
+def meets_scrape_criteria(quality: str | None, potential: str | None) -> bool:
+    """True when quality is above Good, or potential is above Passable."""
+    return (
+        tier_rank(quality) > tier_rank(constants.SCRAPE_QUALITY_ABOVE)
+        or tier_rank(potential) > tier_rank(constants.SCRAPE_POTENTIAL_ABOVE)
+    )
+
+
+class RateLimitError(RuntimeError):
+    """The site kept answering HTTP 429 after every retry."""
+
+
+#: Waits (seconds) between retries of an HTTP 429; a ``Retry-After`` header wins, capped below.
+RATE_LIMIT_BACKOFF: tuple[float, ...] = (5.0, 15.0, 45.0)
+RATE_LIMIT_MAX_WAIT: float = 120.0
+
+
+def _retry_after(resp: Any) -> float | None:
+    """Seconds from a numeric ``Retry-After`` header, or ``None``."""
+    try:
+        return max(0.0, float(resp.headers.get("Retry-After")))
+    except (TypeError, ValueError):
+        return None
 
 
 class TransferScraper(BaseScraper):
@@ -35,6 +68,19 @@ class TransferScraper(BaseScraper):
         "&reflexos_op=%3E&reflexos=Any&agilidade_op=%3E&agilidade=Any&B1=Pesquisar&field=&pid=1"
         "&sort=0&pv=1&qual_op=%3E&qual=Any&talento=Any"
     )
+
+    @classmethod
+    def criteria_search_urls(cls) -> list[str]:
+        """Two market searches whose union is "quality above Good OR potential above Passable".
+
+        The site can only AND filters, so the OR is two searches. Their ``qual`` / ``prog``
+        values are the tier position + 1 (1-10), with the ``>`` operator already in the template.
+        """
+        qual = constants.TIERS.index(constants.SCRAPE_QUALITY_ABOVE) + 1
+        prog = constants.TIERS.index(constants.SCRAPE_POTENTIAL_ABOVE) + 1
+        base = cls.SEARCH_URL_TEMPLATE
+        assert "&qual=Any&" in base + "&" and "&prog=Any&" in base
+        return [base.replace("&qual=Any", f"&qual={qual}", 1), base.replace("&prog=Any", f"&prog={prog}", 1)]
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -76,7 +122,18 @@ class TransferScraper(BaseScraper):
             RuntimeError: When the HTTP response is not a logged-in 200 page.
         """
         if self.http is not None:
-            resp = self.http.get(url, timeout=30)
+            for attempt in range(len(RATE_LIMIT_BACKOFF) + 1):
+                resp = self.http.get(url, timeout=30)
+                if resp.status_code != 429:
+                    break
+                if attempt == len(RATE_LIMIT_BACKOFF):
+                    raise RateLimitError(f"HTTP 429 after {attempt} retries for {url}")
+                wait = _retry_after(resp)
+                if wait is None:
+                    wait = RATE_LIMIT_BACKOFF[attempt]
+                wait = min(wait, RATE_LIMIT_MAX_WAIT)
+                logger.warning("HTTP 429, retry %d in %.0fs: %s", attempt + 1, wait, url)
+                time.sleep(wait)
             if resp.status_code != 200 or 'id="utilizador"' in resp.text:
                 raise RuntimeError(f"HTTP {resp.status_code} (or logged out) for {url}")
             return resp.text
