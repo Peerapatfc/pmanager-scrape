@@ -67,6 +67,9 @@ def main() -> None:
             nonlocal streak
             if abort.is_set():
                 return None
+            if scraper.is_blocked():
+                abort.set()
+                return None
             logger.info("Get details: %s", pid)
             try:
                 details = scraper.get_player_details(pid)
@@ -134,8 +137,8 @@ def main() -> None:
 
         if abort.is_set():
             logger.error(
-                "Aborting: %d rate-limited players in a row. Not saving %d partial results.",
-                RATE_LIMIT_ABORT_STREAK, len(all_results),
+                "Aborting: the site is blocking requests (HTTP 429). Not saving %d partial results.",
+                len(all_results),
             )
             rate_limited = True
 

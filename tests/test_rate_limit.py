@@ -18,7 +18,7 @@ def _resp(status: int, text: str = "<html>ok</html>", headers: dict | None = Non
 
 def _scraper(responses: list) -> TransferScraper:
     s = TransferScraper(base_url="https://www.pmanager.org")
-    s.min_interval = 0  # no spacing here; test_requests_are_spaced covers it
+    s.base_interval = s.min_interval = 0  # no spacing here; the spacing tests set their own
     s.http = MagicMock()
     s.http.get.side_effect = responses
     return s
@@ -37,10 +37,14 @@ def test_retries_429_then_succeeds(sleeps):
     assert sleeps == [5.0, 15.0]
 
 
-def test_retry_after_header_wins_and_is_capped(sleeps):
-    s = _scraper([_resp(429, headers={"Retry-After": "7"}), _resp(429, headers={"Retry-After": "9999"}), _resp(200)])
+def test_retry_after_only_lengthens_the_wait_and_is_capped(sleeps):
+    s = _scraper([
+        _resp(429, headers={"Retry-After": "1"}),     # shorter than our step: step wins
+        _resp(429, headers={"Retry-After": "9999"}),  # huge: capped
+        _resp(200),
+    ])
     s._fetch_html("u")
-    assert sleeps == [7.0, transfer.RATE_LIMIT_MAX_WAIT]
+    assert sleeps == [5.0, transfer.RATE_LIMIT_MAX_WAIT]
 
 
 def test_gives_up_with_rate_limit_error(sleeps):
@@ -69,3 +73,38 @@ def test_requests_are_spaced(monkeypatch):
     for _ in range(3):
         s._fetch_html("u")
     assert slept == [0.5, 0.5]  # first request goes straight out
+
+
+def test_spacing_doubles_on_429_and_recovers(sleeps):
+    s = _scraper([_resp(429), _resp(429), _resp(200)] + [_resp(200)] * 40)
+    s.base_interval = s.min_interval = 0.5
+    s._fetch_html("u")
+    assert s.min_interval == 2.0  # 0.5 -> 1 -> 2
+    for _ in range(transfer.CLEAN_STREAK_TO_SPEED_UP):
+        s._fetch_html("u")
+    assert s.min_interval == 1.0  # halved after a clean streak
+    for _ in range(transfer.CLEAN_STREAK_TO_SPEED_UP):
+        s._fetch_html("u")
+    assert s.min_interval == 0.5  # never below the base
+
+
+def test_spacing_is_capped(sleeps):
+    s = _scraper([_resp(429)] * 4)
+    s.base_interval = s.min_interval = 6.0
+    try:
+        s._fetch_html("u")
+    except RateLimitError:
+        pass
+    assert s.min_interval == transfer.MAX_REQUEST_INTERVAL
+
+
+def test_is_blocked_needs_a_full_window_of_mostly_429(sleeps):
+    s = _scraper([])
+    for _ in range(transfer.RATE_WINDOW - 1):
+        s._note_response(True)
+    assert not s.is_blocked()  # window not full yet
+    s._note_response(True)
+    assert s.is_blocked()
+    for _ in range(transfer.RATE_WINDOW):
+        s._note_response(False)
+    assert not s.is_blocked()

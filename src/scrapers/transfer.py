@@ -9,6 +9,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -51,6 +52,14 @@ RATE_LIMIT_MAX_WAIT: float = 120.0
 #: Minimum seconds between two HTTP requests across all threads (``PM_REQUEST_DELAY`` overrides).
 REQUEST_MIN_INTERVAL: float = float(os.getenv("PM_REQUEST_DELAY", "0.7"))
 
+#: A 429 doubles the spacing, up to this many seconds; it halves again after a clean streak.
+MAX_REQUEST_INTERVAL: float = 10.0
+CLEAN_STREAK_TO_SPEED_UP: int = 20
+
+#: "Blocked" = this share of the last RATE_WINDOW requests got a 429 (retries count as requests).
+RATE_WINDOW: int = 30
+BLOCKED_RATIO: float = 0.8
+
 
 def _retry_after(resp: Any) -> float | None:
     """Seconds from a numeric ``Retry-After`` header, or ``None``."""
@@ -77,9 +86,30 @@ class TransferScraper(BaseScraper):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self.base_interval: float = REQUEST_MIN_INTERVAL
         self.min_interval: float = REQUEST_MIN_INTERVAL
         self._throttle_lock = threading.Lock()
         self._next_request_at = 0.0
+        self._recent: deque[bool] = deque(maxlen=RATE_WINDOW)  # True = that request got a 429
+        self._clean_streak = 0
+
+    def _note_response(self, rate_limited: bool) -> None:
+        """Slow the request spacing down after a 429 and speed it up after a clean streak."""
+        with self._throttle_lock:
+            self._recent.append(rate_limited)
+            if rate_limited:
+                self._clean_streak = 0
+                self.min_interval = min(max(self.min_interval * 2, self.base_interval), MAX_REQUEST_INTERVAL)
+            else:
+                self._clean_streak += 1
+                if self._clean_streak >= CLEAN_STREAK_TO_SPEED_UP and self.min_interval > self.base_interval:
+                    self._clean_streak = 0
+                    self.min_interval = max(self.min_interval / 2, self.base_interval)
+
+    def is_blocked(self) -> bool:
+        """True when almost every recent request was answered with HTTP 429."""
+        with self._throttle_lock:
+            return len(self._recent) == self._recent.maxlen and sum(self._recent) >= BLOCKED_RATIO * len(self._recent)
 
     def _throttle(self) -> None:
         """Space HTTP requests at least ``min_interval`` apart, whichever thread sends them."""
@@ -148,15 +178,19 @@ class TransferScraper(BaseScraper):
             for attempt in range(len(RATE_LIMIT_BACKOFF) + 1):
                 self._throttle()
                 resp = self.http.get(url, timeout=30)
+                self._note_response(resp.status_code == 429)
                 if resp.status_code != 429:
                     break
                 if attempt == len(RATE_LIMIT_BACKOFF):
                     raise RateLimitError(f"HTTP 429 after {attempt} retries for {url}")
-                wait = _retry_after(resp)
-                if wait is None:
-                    wait = RATE_LIMIT_BACKOFF[attempt]
+                # The site's Retry-After is often just 1s, which is too short to clear its limit:
+                # never wait less than our own backoff step.
+                wait = max(_retry_after(resp) or 0.0, RATE_LIMIT_BACKOFF[attempt])
                 wait = min(wait, RATE_LIMIT_MAX_WAIT)
-                logger.warning("HTTP 429, retry %d in %.0fs: %s", attempt + 1, wait, url)
+                logger.warning(
+                    "HTTP 429, retry %d in %.0fs (request spacing now %.1fs): %s",
+                    attempt + 1, wait, self.min_interval, url,
+                )
                 time.sleep(wait)
             if resp.status_code != 200 or 'id="utilizador"' in resp.text:
                 raise RuntimeError(f"HTTP {resp.status_code} (or logged out) for {url}")
