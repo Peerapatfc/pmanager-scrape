@@ -74,9 +74,14 @@ def test_skips_when_average_above_max():
     assert bid is None and "bids average" in why
 
 
-def test_no_bids_is_skipped():
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 0})
-    assert bid is None and why == "no bids yet"
+def test_no_bids_opens_at_asking_plus_random_margin():
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 0, "asking": 2_000_000})
+    assert bid == 2_060_000  # +3%
+
+
+def test_no_bids_and_zero_asking_opens_at_minimum_bid_plus_random_margin():
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 0, "asking": 0})
+    assert bid == 51_500  # 50,000 +3%
 
 
 def test_asking_up_to_half_the_etv_is_used_and_above_it_skipped():

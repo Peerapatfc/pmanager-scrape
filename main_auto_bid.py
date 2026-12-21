@@ -8,7 +8,7 @@ Estimated Transfer Value (``max_bid``), unless the page's own figures say it is 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). We bid bids x average plus a random 1-5%, never above half the Estimated Transfer Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
 already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
-has bid on yet is skipped too.
+has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
 
 Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
 spending is tracked across the run, so the number of bids per run is limited only by the funds left.
@@ -48,6 +48,7 @@ ETV_MAX_FLOOR = 40_000_000  # highest Estimated Transfer Value we go for while m
 ETV_FUNDS_DIVISOR = 4  # ... once funds / 4 is higher than the floor (funds above 160M), the limit is funds / 4
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
+MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of listings nobody has bid on)
 OVERBID_RANGE = (0.01, 0.05)  # random margin over bids x Bids Average, so our offers are not a fixed pattern
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
@@ -125,15 +126,17 @@ def decide(
     if asking > ceiling:  # the bid cannot be below the asking price nor above half the ETV
         return None, f"asking {asking:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
     if bids == 0:
-        return None, "no bids yet"
-    if bids_avg > ceiling:
-        return None, f"bids average {bids_avg:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
-    if bids_avg <= 0:
-        return None, "bids average not readable"
-    # The other clubs' bids add up to bids x average. Bid that plus a small random margin, but never above half the
-    # ETV and never below the page's own asking price (the minimum the game accepts).
-    total = round(bids * bids_avg * (1 + rng.uniform(*OVERBID_RANGE)) / 1000) * 1000
-    bid = int(max(min(total, ceiling), asking))
+        # nobody has bid: open at the asking price (at least MIN_BID) plus the usual random 1-5%
+        bid = int(round(max(asking, MIN_BID) * (1 + rng.uniform(*OVERBID_RANGE))))
+    else:
+        if bids_avg > ceiling:
+            return None, f"bids average {bids_avg:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
+        if bids_avg <= 0:
+            return None, "bids average not readable"
+        # The other clubs' bids add up to bids x average. Bid that plus a small random margin, but never above half
+        # the ETV and never below the page's own asking price (the minimum the game accepts).
+        total = round(bids * bids_avg * (1 + rng.uniform(*OVERBID_RANGE)) / 1000) * 1000
+        bid = int(max(min(total, ceiling), asking))
     if bid > MAX_BID_CAP:
         return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
     if bid + committed > funds:
