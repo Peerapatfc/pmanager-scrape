@@ -118,10 +118,10 @@ def test_hours_left_and_num_after():
 
 
 def test_etv_must_be_above_the_minimum():
-    for etv in (12_000_000, 11_999_000):
+    for etv in (11_000_000, 10_999_000):
         bid, why = ab.decide(etv=etv, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
         assert bid is None and "not above" in why
-    bid, _ = ab.decide(etv=12_001_000, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
+    bid, _ = ab.decide(etv=11_001_000, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
     assert bid is not None
 
 
