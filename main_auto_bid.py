@@ -1,7 +1,7 @@
 """Auto-bid on high-profit transfer listings that are about to end.
 
 Picks listings from ``transfer_listings`` whose forecast profit is at least
-``MIN_PROFIT`` (the dashboard's "good"/brown tier and above) and whose deadline is
+``MIN_PROFIT`` (1M, below the dashboard "good" tier) and whose deadline is
 within ``DEADLINE_MINUTES``, then opens each negotiation page and bids bids x Bids Average plus a random 1-5% margin, at most half the
 Estimated Transfer Value (``max_bid``), unless the page's own figures say it is not worth it.
 
@@ -35,7 +35,7 @@ from src.core.utils import clean_currency, read_stat
 from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
-MIN_PROFIT = 3_000_000  # dashboard "good" tier (TransfersClient.tsx)
+MIN_PROFIT = 1_000_000  # candidate floor (lower than the dashboard "good" tier of 3M)
 DEADLINE_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 40)  # the env var is for manual test runs only (see auto_bid.yml)
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]

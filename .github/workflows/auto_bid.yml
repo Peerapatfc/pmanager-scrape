@@ -1,6 +1,6 @@
 name: Auto-Bid
 
-# Bids on transfer_listings rows with forecast profit >= 3M whose deadline is within 40 min (DEADLINE_MINUTES in main_auto_bid.py).
+# Bids on transfer_listings rows with forecast profit >= 1M whose deadline is within 40 min (DEADLINE_MINUTES in main_auto_bid.py).
 # Triggered from outside (workflow_dispatch API call from the pmanager-dispatcher Cloudflare Worker, every 30 min at :15 and :45),
 # not by GitHub's own cron, because scheduled runs can start many minutes late. A 40 min window with a 30 min cadence means
 # every listing is seen at least once before it ends. The listings come from the scraper's last run (scraper.yml),
