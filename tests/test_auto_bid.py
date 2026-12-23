@@ -230,3 +230,66 @@ def test_zero_asking_price_is_a_real_price():
     # Damien Kotchasarn on the site: asking 0 baht, 3 bids, average 19,940,400, ETV 46,782,050 -> half the ETV caps the bid
     bid, _ = ab.decide(etv=46_782_050, **{**BASE, "funds": 263_433_900, "asking": 0, "bids": 3, "bids_avg": 19_940_400})
     assert bid == 23_391_000
+
+
+class FakeNegotiationPage:
+    """Playwright page stand-in: each ``goto`` serves the next HTML in ``bodies``."""
+
+    def __init__(self, *bodies, moved_to=None):
+        self.bodies, self.moved_to, self.loads, self.url = list(bodies), moved_to, 0, ""
+
+    def goto(self, url):
+        self.loads += 1
+        self.url = self.moved_to or url
+        self.html = self.bodies[min(self.loads, len(self.bodies)) - 1]
+
+    def wait_for_load_state(self, state):
+        pass
+
+    def inner_text(self, selector):
+        return self.html
+
+    def content(self):
+        return self.html
+
+    def title(self):
+        return "PManager"
+
+
+NEGOTIATION_URL = "https://www.pmanager.org/comprar_jog_lista.asp?jg_id=1"
+WITH_ETV = "<span>Estimated Transfer Value</span><b>3.939.500 baht</b>"
+
+
+def fake_page_reading(monkeypatch, waits):
+    """Only the retry logic is under test here, so the HTML parsing is replaced; ``waits`` collects the sleeps."""
+    monkeypatch.setattr(ab.time, "sleep", waits.append)
+    monkeypatch.setattr(ab, "BeautifulSoup", lambda html, parser: html)
+    monkeypatch.setattr(ab, "read_stat", lambda soup, label: "x" if label in soup else None)
+
+
+def test_load_negotiation_reads_a_good_page_once(monkeypatch):
+    waits = []
+    fake_page_reading(monkeypatch, waits)
+    page = FakeNegotiationPage(WITH_ETV)
+    text, _ = ab.load_negotiation(page, NEGOTIATION_URL, "Rui Belo")
+    assert text == WITH_ETV and page.loads == 1 and waits == []
+
+
+def test_load_negotiation_retries_a_page_without_figures(monkeypatch):
+    waits = []
+    fake_page_reading(monkeypatch, waits)
+    page = FakeNegotiationPage("Too many requests", WITH_ETV)
+    text, _ = ab.load_negotiation(page, NEGOTIATION_URL, "Rui Belo")
+    assert text == WITH_ETV and page.loads == 2 and waits == [ab.PAGE_RETRY_WAIT]
+
+
+def test_load_negotiation_gives_up_after_one_retry(monkeypatch):
+    fake_page_reading(monkeypatch, [])
+    page = FakeNegotiationPage("Too many requests")
+    assert ab.load_negotiation(page, NEGOTIATION_URL, "Rui Belo") is None and page.loads == 2
+
+
+def test_load_negotiation_does_not_retry_a_page_that_moved(monkeypatch):
+    fake_page_reading(monkeypatch, [])
+    page = FakeNegotiationPage("x", moved_to="https://www.pmanager.org/default.asp")
+    assert ab.load_negotiation(page, NEGOTIATION_URL, "Rui Belo") is None and page.loads == 1

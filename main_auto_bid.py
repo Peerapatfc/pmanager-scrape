@@ -24,6 +24,7 @@ import os
 import random
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -36,7 +37,7 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 MIN_PROFIT = 1_000_000  # candidate floor (lower than the dashboard "good" tier of 3M)
-DEADLINE_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 40)  # the env var is for manual test runs only (see auto_bid.yml)
+DEADLINE_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 30)  # the env var is for manual test runs only (see auto_bid.yml)
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
@@ -48,6 +49,8 @@ ETV_MAX_FLOOR = 40_000_000  # highest Estimated Transfer Value we go for while m
 ETV_FUNDS_DIVISOR = 4  # ... once funds / 4 is higher than the floor (funds above 160M), the limit is funds / 4
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
+PAGE_DELAY = 1.0  # seconds between candidates: pages opened back to back came back without their figures
+PAGE_RETRY_WAIT = 5.0  # seconds before the one reload of a negotiation page that shows no Estimated Transfer Value
 MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of listings nobody has bid on)
 OVERBID_RANGE = (0.01, 0.05)  # random margin over bids x Bids Average, so our offers are not a fixed pattern
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
@@ -244,6 +247,36 @@ def place_bid(page, amount: int) -> None:
     page.wait_for_load_state("networkidle")
 
 
+def load_negotiation(page, url: str, name: str) -> tuple[str, "BeautifulSoup"] | None:
+    """Open a negotiation page, reloading it once when its figures are missing.
+
+    Args:
+        page: Playwright page.
+        url: Negotiation page of the player.
+        name: Player name, for the log.
+
+    Returns:
+        ``(body text, soup)``; ``None`` when the player is skipped (the reason is logged).
+    """
+    for attempt in (1, 2):
+        response = page.goto(url)
+        page.wait_for_load_state("domcontentloaded")
+        if "comprar_jog_lista" not in page.url:
+            logger.info("%s: skip, page moved to %s (already bid or no longer for sale).", name, page.url)
+            return None
+        text = page.inner_text("body")
+        soup = BeautifulSoup(page.content(), "html.parser")
+        if read_stat(soup, "Estimated Transfer Value") is not None:
+            return text, soup
+        # keep what the site sent instead, so the cause can be read from the run log
+        logger.warning("%s: no figures on the page (try %d, HTTP %s, title %r, %d chars): %s", name, attempt,
+                       response.status if response else "?", page.title(), len(text), " ".join(text.split())[:200])
+        if attempt == 1:
+            time.sleep(PAGE_RETRY_WAIT)
+    logger.info("%s: skip, negotiation page did not show the Estimated Transfer Value.", name)
+    return None
+
+
 def write_check_output(found: bool) -> None:
     """Write ``found=true|false`` for the workflow's later steps (``$GITHUB_OUTPUT``; nothing outside Actions)."""
     path = os.getenv("GITHUB_OUTPUT")
@@ -284,12 +317,11 @@ def main(check: bool = False) -> None:
         for c in todo:
             name, url = c["name"], f"{BASE_URL}/comprar_jog_lista.asp?jg_id={c['id']}"
             try:
-                page.goto(url)
-                page.wait_for_load_state("domcontentloaded")
-                if "comprar_jog_lista" not in page.url:
-                    logger.info("%s: skip, page moved to %s (already bid or no longer for sale).", name, page.url)
+                time.sleep(PAGE_DELAY)
+                loaded = load_negotiation(page, url, name)
+                if loaded is None:
                     continue
-                text = page.inner_text("body")
+                text, soup = loaded
                 left = hours_left(text)
                 if left is not None and left * 60 > DEADLINE_MINUTES:
                     logger.info("%s: skip, %.1f h left on the page.", name, left)
@@ -297,7 +329,6 @@ def main(check: bool = False) -> None:
                 if left is None and c["dl"] <= datetime.now(timezone.utc):
                     logger.info("%s: skip, deadline passed.", name)
                     continue
-                soup = BeautifulSoup(page.content(), "html.parser")
                 stat = lambda *labels: next((v for v in (read_stat(soup, lb) for lb in labels) if v is not None), None)  # noqa: E731
                 asking_txt = stat("Asking Price for Bid")
                 bid, why = decide(
