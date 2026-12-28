@@ -115,14 +115,27 @@ def parse_transfers(html: str) -> list[tuple[date, int]] | None:
     return out if out or not rows else None
 
 
+def transfer_dates(deadline: datetime) -> list[date]:
+    """Days a sale of this listing can be dated, most likely first.
+
+    The game moves a sold player at the next 10-minute mark after the deadline. For a deadline
+    exactly on a mark it is unknown whether that mark or the following one applies, so the
+    deadline day and the next are both accepted.
+    """
+    end = deadline.astimezone(GAME_TZ).replace(second=0, microsecond=0)
+    if end.minute % 10 == 0:
+        return [end.date(), end.date() + timedelta(days=1)]
+    return [(end + timedelta(minutes=10 - end.minute % 10)).date()]
+
+
 def match_sale(transfers: list[tuple[date, int]] | None, deadline: datetime, today: date) -> dict | None:
     """Outcome of one listing: sold, unsold, or ``None`` to keep it open and look again later."""
     if transfers is None:
         return None
     end = deadline.astimezone(GAME_TZ).date()
-    for days_after in (0, 1):  # the deadline day first: a transfer the next day may be a resale
+    for day in transfer_dates(deadline):  # the earlier day first: a transfer a day later may be a resale
         for when, value in transfers:
-            if (when - end).days == days_after:
+            if when == day:
                 return {"status": "sold", "sale_price": value, "sale_date": when.isoformat()}
     if (today - end).days >= UNSOLD_AFTER_DAYS:
         return {"status": "unsold"}

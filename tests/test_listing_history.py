@@ -58,9 +58,23 @@ def test_a_player_never_transferred_has_an_empty_history():
     assert lh.parse_transfers(html) == []
 
 
-def test_sale_on_deadline_day_or_next_day_is_sold():
+def test_sale_on_deadline_day_is_sold():
+    d = date(2026, 12, 27)
+    assert lh.match_sale([(d, 5)], DL, date(2026, 12, 28)) == {"status": "sold", "sale_price": 5, "sale_date": d.isoformat()}
+
+
+def test_off_a_ten_minute_mark_only_the_day_of_the_next_mark_counts():
+    today = date(2026, 12, 28)
+    mid_day = DL.replace(hour=10, minute=35)  # moves at 10:40 the same day
+    assert lh.match_sale([(date(2026, 12, 28), 5)], mid_day, today) is None  # a later listing's sale
+    late = DL.replace(hour=23, minute=55)  # moves at 00:00 the next day
+    assert lh.match_sale([(date(2026, 12, 27), 5)], late, today) is None  # an earlier listing's sale
+    assert lh.match_sale([(date(2026, 12, 28), 5)], late, today)["sale_price"] == 5
+
+
+def test_on_a_ten_minute_mark_both_days_count():
     for d in (date(2026, 12, 27), date(2026, 12, 28)):
-        assert lh.match_sale([(d, 5)], DL, date(2026, 12, 28)) == {"status": "sold", "sale_price": 5, "sale_date": d.isoformat()}
+        assert lh.match_sale([(d, 5)], DL.replace(hour=23, minute=50), date(2026, 12, 28))["status"] == "sold"
 
 
 def test_an_older_transfer_is_not_this_sale():

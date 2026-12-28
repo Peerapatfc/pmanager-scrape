@@ -221,7 +221,7 @@ pnpm start       # Start production server
 
 ### `listing_history` — How each transfer listing ended
 
-One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_history.sql`. `estimated_value`, `asking_price`, `bids_count`, `bids_avg` are the last figures read within 30 min of the deadline (`captured_at`). `status` is `open`, `sold` (`sale_price`, `sale_date`: a transfer dated on the deadline day, else the next) or `unsold` (none after 3 days). `checked_at` is the last lookup: a listing is rechecked every 12 h, and left `open` after 14 days if its history cannot be read. A run reads at most 150 listings, highest ETV first. A listing we have bid on redirects to `alterar_jog.asp`, so its row holds the `transfer_listings` ETV and asking price and no bid figures. Backend only (RLS on, no policy).
+One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_history.sql`. `estimated_value`, `asking_price`, `bids_count`, `bids_avg` are the last figures read within 30 min of the deadline (`captured_at`). `status` is `open`, `sold` (`sale_price`, `sale_date`: a sold player moves at the next 10-minute mark after the deadline and the transfer must be dated that day; for a deadline exactly on a mark, the deadline day, else the next) or `unsold` (none after 3 days). `checked_at` is the last lookup: a listing is rechecked every 12 h, and left `open` after 14 days if its history cannot be read. A run reads at most 150 listings, highest ETV first. A listing we have bid on redirects to `alterar_jog.asp`, so its row holds the `transfer_listings` ETV and asking price and no bid figures. Backend only (RLS on, no policy).
 
 ### `bot_opportunities` — Undervalued players from BOT teams
 
