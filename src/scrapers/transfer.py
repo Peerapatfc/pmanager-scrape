@@ -429,6 +429,12 @@ class TransferScraper(BaseScraper):
                     break
 
             if transfers_header:
+                # never transferred: there is no table, so find_next would reach another section's
+                if any(
+                    "no records yet" in n.get_text()
+                    for n in transfers_header.find_next_siblings("center", limit=1)
+                ):
+                    return 0.0
                 transfers_table = transfers_header.find_next("table", class_="table_border")
                 if transfers_table:
                     rows = transfers_table.find_all("tr", class_=["list1", "list2"])
