@@ -79,6 +79,7 @@ pmanager-scrape/
 ├── main_bot_evaluate.py            # Evaluate bot players in batches (continuous)
 ├── ai_recommendation.py            # Filter top deals → Telegram alert
 ├── update_final_prices.py          # Hourly: update sale prices in players table
+├── main_listing_history.py         # Per listing: last asking/bids before deadline and sale price
 ├── main_opponent_scout.py          # Analyze opponent teams
 ├── main_team_info.py               # Update team_info table (funds, roster, etc.)
 │
@@ -218,6 +219,10 @@ pnpm start       # Start production server
 | `url` | TEXT | Direct link to negotiation page |
 | `last_updated` | TIMESTAMPTZ | When this row was last scraped |
 
+### `listing_history` — How each transfer listing ended
+
+One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_history.sql`. `estimated_value`, `asking_price`, `bids_count`, `bids_avg` are the last figures read within 30 min of the deadline (`captured_at`). `status` is `open`, `sold` (`sale_price`, `sale_date`: a transfer dated on the deadline day, else the next) or `unsold` (none after 3 days). `checked_at` is the last lookup: a listing is rechecked every 12 h, and left `open` after 14 days if its history cannot be read. Backend only (RLS on, no policy).
+
 ### `bot_opportunities` — Undervalued players from BOT teams
 
 | Column | Type | Description |
@@ -283,6 +288,7 @@ pnpm start       # Start production server
 | Bot Evaluate | `bot_evaluate.yml` | Daily 2 AM UTC | Evaluate batch of ~2,200 players |
 | Scraper | `scraper.yml` | Scheduled | Full transfer market scrape |
 | Auto-Bid | `auto_bid.yml` | External: Cloudflare Worker `dispatcher` every 15 min, `workflow_dispatch` only | Bid on high-profit listings ending within 30 min (ETV above 11M, up to 40M or funds/4 above 160M funds); bid = bids x average + random 1-5%, at most ETV/2 and at least the asking price (asking above ETV/2 is skipped) (dry-run unless `AUTO_BID_LIVE=true`) |
+| Auto-Bid: `history` job | `auto_bid.yml` | After the `bid` job | Fill `listing_history` (a manual run with `deadline_minutes` is a dry-run) |
 | Market Analysis | `market_analysis.yml` | Scheduled | Generate Telegram alerts |
 | Final Prices | `final_prices.yml` | Hourly | Update historical sale prices |
 | Opponent Scout | `opponent_scout.yml` | Manual | Analyze specific opponents |

@@ -15,12 +15,12 @@ on:
         required: false
         default: ""
 
-concurrency:
-  group: auto-bid
-  cancel-in-progress: false
-
+# Concurrency is set per job: a workflow-level group would stay held while the history job runs and delay the next bid.
 jobs:
   bid:
+    concurrency:
+      group: auto-bid
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -88,3 +88,68 @@ jobs:
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
             -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
             -d text="⚠️ Workflow '${{ github.workflow }}' failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  # Records how each listing ended (listing_history). Runs after bidding, in its own concurrency group.
+  history:
+    needs: bid
+    if: always()
+    concurrency:
+      group: listing-history
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Create .env file
+        run: |
+          echo "PM_USERNAME=${{ secrets.PM_USERNAME }}" > .env
+          echo "PM_PASSWORD=${{ secrets.PM_PASSWORD }}" >> .env
+          echo "SUPABASE_URL=${{ secrets.SUPABASE_URL }}" >> .env
+          echo "SUPABASE_KEY=${{ secrets.SUPABASE_KEY }}" >> .env
+          chmod 600 .env
+
+      - name: Check for work
+        id: check
+        env:
+          LISTING_HISTORY_MINUTES: ${{ inputs.deadline_minutes }}
+        run: python main_listing_history.py --check
+
+      - name: Install Playwright browsers
+        if: steps.check.outputs.found == 'true'
+        run: |
+          playwright install --with-deps chromium
+
+      - name: Record listing history
+        if: steps.check.outputs.found == 'true'
+        env:
+          LISTING_HISTORY_MINUTES: ${{ inputs.deadline_minutes }}
+          # A manual run with deadline_minutes is always a dry-run.
+          LISTING_HISTORY_DRY_RUN: ${{ inputs.deadline_minutes && 'true' || 'false' }}
+        run: python main_listing_history.py
+
+      - name: Cleanup sensitive files
+        if: always()
+        run: rm -f .env
+
+      - name: Notify failure via Telegram
+        if: failure()
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d text="⚠️ Workflow '${{ github.workflow }}' (listing history) failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
