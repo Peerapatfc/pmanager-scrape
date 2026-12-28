@@ -136,3 +136,9 @@ def test_updater_writes_only_columns_the_players_table_has(monkeypatch):
     db, _ = run_updater(monkeypatch, f"{soon:%Y-%m-%d %H:%M:%S}", bid_info={
         "estimated_value": 5_000_000, "bids_count": 2, "bids_avg": "10", "deadline": "N/A"})
     assert db.update_player.call_args[0][1] == {"bids_count": "2", "bids_avg": "10"}
+
+
+def test_updater_writes_the_price_as_a_whole_number(monkeypatch):
+    # last_transfer_price is bigint: PostgREST rejects "100.0"
+    db, _ = run_updater(monkeypatch, "2026-12-20 10:35:00")
+    assert type(db.update_player.call_args[0][1]["last_transfer_price"]) is int

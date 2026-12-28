@@ -119,7 +119,7 @@ def main() -> None:
             price = scraper.get_player_history(pid, transfer_dates(deadline))
 
             if price > 0:
-                update_data = {"last_transfer_price": price}
+                update_data = {"last_transfer_price": int(price)}
 
                 clean_avg = clean_currency(str(row.get("bids_avg", "0")))
                 update_data["sale_to_bid_ratio"] = (
