@@ -4,7 +4,7 @@ Final price updater entry point.
 Runs every 4 hours to keep player data in Supabase fresh:
 
 - **Active listings** (deadline in the future): refreshes bid count, bid
-  average, and estimated value from the negotiation page.
+  average, and deadline from the negotiation page.
 - **Completed listings** (deadline passed by ≥
   :data:`~src.constants.FINAL_PRICE_GRACE_HOURS` hours): fetches the sale
   price from the transfer dated on the listing's day and calculates the
@@ -98,8 +98,6 @@ def main() -> None:
             try:
                 bid_info = scraper.get_bid_info(pid)
                 update_data = {}
-                if bid_info["estimated_value"] > 0:
-                    update_data["estimated_value"] = bid_info["estimated_value"]
                 if bid_info["bids_count"]:
                     update_data["bids_count"] = str(bid_info["bids_count"])
                 if bid_info["bids_avg"]:

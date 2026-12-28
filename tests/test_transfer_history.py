@@ -128,3 +128,11 @@ def test_players_for_price_update_reads_past_the_first_1000_rows():
     assert len(manager.get_players_for_price_update()) == 2500
     # deadlines are stored as "YYYY-MM-DD HH:MM:SS" text, so the bounds must compare as such
     assert filters and all("T" not in bound for bound in filters)
+
+
+def test_updater_writes_only_columns_the_players_table_has(monkeypatch):
+    # players has no estimated_value: PostgREST rejects the whole update, losing bids and deadline
+    soon = (game_now() + timedelta(days=1)).replace(second=0, microsecond=0)
+    db, _ = run_updater(monkeypatch, f"{soon:%Y-%m-%d %H:%M:%S}", bid_info={
+        "estimated_value": 5_000_000, "bids_count": 2, "bids_avg": "10", "deadline": "N/A"})
+    assert db.update_player.call_args[0][1] == {"bids_count": "2", "bids_avg": "10"}
