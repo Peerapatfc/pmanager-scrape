@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from collections import deque
+from datetime import date
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -401,14 +402,16 @@ class TransferScraper(BaseScraper):
 
         return data
 
-    def get_player_history(self, player_id: str) -> float:
-        """Scrape the most recent transfer price from the player's history page.
+    def get_player_history(self, player_id: str, days: list[date]) -> float:
+        """Scrape the price of a transfer made on one of ``days`` from the player's history page.
 
         Args:
             player_id: Numeric player ID string from PManager.
+            days: Dates the sale can carry, most likely first. A transfer on any other
+                day belongs to a different listing.
 
         Returns:
-            Most recent transfer price as a float, or ``0.0`` if not found.
+            Transfer price as a float, or ``0.0`` if there is none on those days.
         """
         history_url = f"{self.base_url}/marcos_jog.asp?jog_id={player_id}"
         logger.debug("Checking history for %s...", player_id)
@@ -438,10 +441,11 @@ class TransferScraper(BaseScraper):
                 transfers_table = transfers_header.find_next("table", class_="table_border")
                 if transfers_table:
                     rows = transfers_table.find_all("tr", class_=["list1", "list2"])
-                    if rows:
-                        cols = rows[0].find_all("td")
-                        if len(cols) >= 4:
-                            return clean_currency(cols[3].get_text(strip=True))
+                    cells = [[c.get_text(strip=True) for c in row.find_all("td")] for row in rows]
+                    for day in days:
+                        for cols in cells:
+                            if len(cols) >= 4 and cols[0] == day.strftime("%d/%m/%Y"):
+                                return clean_currency(cols[3])
 
         except Exception as e:
             logger.error("Error scraping history for %s: %s", player_id, e, exc_info=True)

@@ -29,6 +29,12 @@ TOP_ALERTS_LIMIT: int = 15
 FINAL_PRICE_GRACE_HOURS: int = 2
 """Skip updating a player's final price if it was updated within this window."""
 
+MAX_BID_REFRESHES: int = 300
+"""Listings whose bids the price updater re-reads per run, ending soonest first."""
+
+MAX_PRICE_LOOKUPS: int = 300
+"""Closed listings whose sale the price updater looks up per run (a page load each)."""
+
 # ---------------------------------------------------------------------------
 # Scraper / database settings
 # ---------------------------------------------------------------------------

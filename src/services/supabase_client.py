@@ -21,6 +21,7 @@ from supabase import create_client
 from src import constants
 from src.config import config
 from src.core.logger import logger
+from src.core.utils import game_now
 from src.services.skill_history import build_skill_history_rows
 
 
@@ -241,6 +242,16 @@ class SupabaseManager:
             logger.error("Failed to fetch players: %s", e)
             return []
 
+    @staticmethod
+    def _all_rows(query) -> list[dict[str, Any]]:
+        """Every row of ``query``: one request returns at most 1000."""
+        rows: list[dict[str, Any]] = []
+        while True:
+            batch = query().order("id").range(len(rows), len(rows) + 999).execute().data or []
+            rows += batch
+            if len(batch) < 1000:
+                return rows
+
     def get_players_for_price_update(self, lookback_days: int = 7) -> list[dict[str, Any]]:
         """Fetch only players relevant to the price updater.
 
@@ -256,29 +267,24 @@ class SupabaseManager:
             List of matching player row dicts, or an empty list on error.
         """
         try:
-            cutoff = (
-                datetime.now(tz=timezone.utc) - timedelta(days=lookback_days)
-            ).isoformat()
+            # deadlines are "YYYY-MM-DD HH:MM:SS" text on the game clock, compared as text
+            now = game_now()
+            stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+            cutoff = (now - timedelta(days=lookback_days)).strftime("%Y-%m-%d %H:%M:%S")
 
             # Active listings: deadline in the future
-            active_resp = (
-                self.client.table("players")
-                .select("*")
-                .gt("deadline", datetime.now(tz=timezone.utc).isoformat())
-                .execute()
+            active = self._all_rows(
+                lambda: self.client.table("players").select("*").gt("deadline", stamp)
             )
-            active = active_resp.data or []
 
             # Completed listings within lookback window that still need a price
-            completed_resp = (
-                self.client.table("players")
+            completed = self._all_rows(
+                lambda: self.client.table("players")
                 .select("*")
                 .gte("deadline", cutoff)
-                .lte("deadline", datetime.now(tz=timezone.utc).isoformat())
+                .lte("deadline", stamp)
                 .or_("last_transfer_price.is.null,last_transfer_price.eq.0")
-                .execute()
             )
-            completed = completed_resp.data or []
 
             rows = {r["id"]: r for r in active + completed}
             logger.info(
