@@ -26,6 +26,7 @@ from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
 SNAPSHOT_MINUTES = 30
+SNAPSHOTS_PER_RUN = 150  # listings can end hundreds at once; more than this does not fit the job's 10 minutes
 SALES_PER_RUN = 30  # closed listings looked up per run
 RECHECK_HOURS = 12  # wait before looking a listing up again, so pending ones do not fill every run
 GIVE_UP_DAYS = 14  # a listing whose history still cannot be read after this stays open and is not retried
@@ -34,13 +35,36 @@ UNSOLD_AFTER_DAYS = 3  # days after the deadline date without a transfer before 
 
 
 def due_snapshots(rows: list[dict], now: datetime, minutes: int = SNAPSHOT_MINUTES) -> list[dict]:
-    """Listings ending within ``minutes``, each with its parsed deadline under ``dl``."""
+    """Listings ending within ``minutes``, each with its parsed deadline under ``dl``.
+
+    Highest Estimated Transfer Value first, at most ``SNAPSHOTS_PER_RUN``.
+    """
     out = []
     for r in rows:
         dl = parse_db_deadline(r.get("deadline"))
         if dl and now < dl <= now + timedelta(minutes=minutes):
             out.append({**r, "dl": dl})
-    return out
+    out.sort(key=lambda r: -float(r.get("estimated_value") or 0))
+    return out[:SNAPSHOTS_PER_RUN]
+
+
+def _listing_fields(row: dict, now: datetime) -> dict:
+    """The columns that come from the ``transfer_listings`` row."""
+    return {
+        "player_id": str(row["id"]),
+        "deadline": row["dl"].isoformat(),
+        **{key: row.get(key) for key in ("name", "position", "age", "quality", "potential")},
+        "captured_at": now.isoformat(),
+    }
+
+
+def market_record(row: dict, now: datetime) -> dict:
+    """Row for a listing we already bid on: its negotiation page redirects, so the market figures are used."""
+    record = _listing_fields(row, now)
+    for key in ("estimated_value", "asking_price"):
+        if row.get(key) is not None:
+            record[key] = int(row[key])
+    return record
 
 
 def snapshot_record(row: dict, soup: BeautifulSoup, now: datetime) -> dict | None:
@@ -51,13 +75,7 @@ def snapshot_record(row: dict, soup: BeautifulSoup, now: datetime) -> dict | Non
     etv = read_stat(soup, "Estimated Transfer Value")
     if etv is None:
         return None
-    record = {
-        "player_id": str(row["id"]),
-        "deadline": row["dl"].isoformat(),
-        **{key: row.get(key) for key in ("name", "position", "age", "quality", "potential")},
-        "estimated_value": int(clean_currency(etv)),
-        "captured_at": now.isoformat(),
-    }
+    record = {**_listing_fields(row, now), "estimated_value": int(clean_currency(etv))}
     for key, labels in (
         ("asking_price", ("Asking Price for Bid",)),
         ("bids_count", ("Bids",)),
@@ -76,7 +94,11 @@ def parse_transfers(html: str) -> list[tuple[date, int]] | None:
     """
     soup = BeautifulSoup(html, "html.parser")
     header = next((d for d in soup.find_all("div", id="tabela_titulo") if "Transfers" in d.get_text(strip=True)), None)
-    table = header.find_next("table", class_="table_border") if header else None
+    if header is None:
+        return None
+    if any("no records yet" in n.get_text() for n in header.find_next_siblings("center", limit=1)):
+        return []  # never transferred; without this he would stay open instead of becoming unsold
+    table = header.find_next("table", class_="table_border")
     if table is None:
         return None
     out = []
@@ -112,7 +134,7 @@ def fetch_listings(client) -> list[dict]:
     rows: list[dict] = []
     while True:
         batch = client.table("transfer_listings").select(
-            "id,name,position,age,quality,potential,deadline"
+            "id,name,position,age,quality,potential,deadline,estimated_value,asking_price"
         ).order("id").range(len(rows), len(rows) + FETCH_SIZE - 1).execute().data or []
         rows += batch
         if len(batch) < FETCH_SIZE:
@@ -162,6 +184,12 @@ def process(page, snapshots: list[dict], open_sales: list[dict], table, dry_run:
             time.sleep(PAGE_DELAY)
             loaded = load_negotiation(page, f"{BASE_URL}/comprar_jog_lista.asp?jg_id={row['id']}", name)
             if loaded is None:
+                if "alterar_jog" in page.url:  # we have a bid on him
+                    if not dry_run:
+                        table.upsert(market_record(row, datetime.now(timezone.utc)),
+                                     on_conflict="player_id,deadline", ignore_duplicates=True).execute()
+                    logger.info("%s: saved from the market row.", name)
+                    taken += 1
                 continue
             record = snapshot_record(row, loaded[1], datetime.now(timezone.utc))
             if record is None:

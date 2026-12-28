@@ -21,6 +21,12 @@ def test_due_snapshots_keeps_only_listings_ending_within_30_minutes():
     assert [r["id"] for r in lh.due_snapshots(rows, NOW)] == ["in"]
 
 
+def test_due_snapshots_takes_the_most_valuable_first_and_caps_the_run():
+    rows = [{"id": str(i), "deadline": "2026-12-27 10:58:00", "estimated_value": i} for i in range(200)]
+    ids = [r["id"] for r in lh.due_snapshots(rows, NOW)]
+    assert ids == [str(i) for i in range(199, 49, -1)]
+
+
 def test_snapshot_keeps_a_zero_asking_price():
     soup = stats(**{"Estimated Transfer Value": "20.000.000 baht", "Asking Price for Bid": "0 baht",
                     "Bids": "3", "Bids Average (Scout)": "1.669.650 baht"})
@@ -43,6 +49,13 @@ HISTORY = ('<div id="tabela_titulo">Transfers</div><table class="table_border">'
 def test_parse_transfers():
     assert lh.parse_transfers(HISTORY) == [(date(2026, 11, 8), 3_118_000), (date(2026, 3, 27), 15_450_000)]
     assert lh.parse_transfers("<html>error</html>") is None
+
+
+def test_a_player_never_transferred_has_an_empty_history():
+    # the real page: no table, a message instead; a table further down belongs to another section
+    html = ('<div id="tabela_titulo">Transfers&nbsp; </div><br><center>There are no records yet.</center>'
+            + HISTORY.split("</div>", 1)[1])
+    assert lh.parse_transfers(html) == []
 
 
 def test_sale_on_deadline_day_or_next_day_is_sold():
@@ -75,6 +88,9 @@ SALE = ('<div id="tabela_titulo">Transfers</div><table class="table_border">'
 OPEN_SALE = {"player_id": "9", "name": "Z", "deadline": "2026-12-20T10:00:00+00:00"}
 
 
+ALREADY_BID = "https://www.pmanager.org/alterar_jog.asp?id_transacao=1&tipo=0"
+
+
 class FakePage:
     """Playwright page stand-in: ``goto`` serves the HTML for the player id in the URL, or raises it."""
 
@@ -84,6 +100,8 @@ class FakePage:
     def goto(self, url):
         self.url = url
         self.html = self.pages[url.rsplit("=", 1)[1]]
+        if self.html == ALREADY_BID:
+            self.url = ALREADY_BID
         if isinstance(self.html, Exception):
             raise self.html
 
@@ -107,9 +125,10 @@ class FakeTable:
     """Supabase table stand-in that records the writes."""
 
     def __init__(self):
-        self.upserts, self.updates = [], []
+        self.upserts, self.updates, self.ignored_duplicates = [], [], []
 
-    def upsert(self, record, on_conflict):
+    def upsert(self, record, on_conflict, ignore_duplicates=False):
+        self.ignored_duplicates.append(ignore_duplicates)
         self.upserts.append((record, on_conflict))
         return self
 
@@ -234,3 +253,14 @@ def test_pending_sales_takes_the_longest_unchecked_first():
     assert calls["or_"][0] == ('checked_at.is.null,checked_at.lt."2026-12-26T22:30:00Z"',)
     assert [(args, kwargs) for name, args, kwargs in query.calls if name == "order"] == [
         (("checked_at",), {"nullsfirst": True}), (("deadline",), {})]
+
+
+def test_a_player_we_bid_on_is_saved_from_the_market_row(monkeypatch):
+    monkeypatch.setattr(lh.time, "sleep", lambda s: None)
+    table = FakeTable()
+    row = {**snapshot("1"), "estimated_value": 20_000_000, "asking_price": 0}
+    assert lh.process(FakePage({"1": ALREADY_BID}), [row], [], table, False) == (1, 0)
+    [(record, _)] = table.upserts
+    assert (record["player_id"], record["estimated_value"], record["asking_price"]) == ("1", 20_000_000, 0)
+    assert not {"bids_count", "bids_avg", "status"} & record.keys()
+    assert table.ignored_duplicates == [True]  # an earlier snapshot of the same listing wins
