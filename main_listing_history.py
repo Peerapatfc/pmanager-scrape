@@ -4,6 +4,7 @@ One ``listing_history`` row per listing, keyed by ``(player_id, deadline)``.
 """
 
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -87,8 +88,8 @@ def snapshot_record(row: dict, soup: BeautifulSoup, now: datetime) -> dict | Non
     return record
 
 
-def parse_transfers(html: str) -> list[tuple[date, int]] | None:
-    """``(date, value)`` rows of the Transfers table on ``marcos_jog.asp``.
+def parse_transfers(html: str) -> list[tuple[date, int, str, str | None]] | None:
+    """``(date, value, buyer, buyer team id)`` rows of the Transfers table on ``marcos_jog.asp``.
 
     ``None`` when there is no table, or it has rows and none can be parsed.
     """
@@ -111,7 +112,9 @@ def parse_transfers(html: str) -> list[tuple[date, int]] | None:
             when = datetime.strptime(cols[0], "%d/%m/%Y").date()
         except ValueError:
             continue
-        out.append((when, int(clean_currency(cols[3]))))
+        link = row.find_all("td")[2].find("a", href=True)  # the "To" column: the buyer
+        team_id = re.search(r"equipa=(\d+)", link["href"]) if link else None
+        out.append((when, int(clean_currency(cols[3])), cols[2], team_id.group(1) if team_id else None))
     return out if out or not rows else None
 
 
@@ -128,15 +131,16 @@ def transfer_dates(deadline: datetime) -> list[date]:
     return [(end + timedelta(minutes=10 - end.minute % 10)).date()]
 
 
-def match_sale(transfers: list[tuple[date, int]] | None, deadline: datetime, today: date) -> dict | None:
+def match_sale(transfers: list[tuple[date, int, str, str | None]] | None, deadline: datetime, today: date) -> dict | None:
     """Outcome of one listing: sold, unsold, or ``None`` to keep it open and look again later."""
     if transfers is None:
         return None
     end = deadline.astimezone(GAME_TZ).date()
     for day in transfer_dates(deadline):  # the earlier day first: a transfer a day later may be a resale
-        for when, value in transfers:
+        for when, value, buyer, buyer_id in transfers:
             if when == day:
-                return {"status": "sold", "sale_price": value, "sale_date": when.isoformat()}
+                return {"status": "sold", "sale_price": value, "sale_date": when.isoformat(),
+                        "buyer_team": buyer, "buyer_team_id": buyer_id}
     if (today - end).days >= UNSOLD_AFTER_DAYS:
         return {"status": "unsold"}
     return None
@@ -167,7 +171,7 @@ def pending_sales(client, now: datetime) -> list[dict]:
     ).order("checked_at", nullsfirst=True).order("deadline").limit(SALES_PER_RUN).execute().data or []
 
 
-def read_transfers(page, player_id: str) -> list[tuple[date, int]] | None:
+def read_transfers(page, player_id: str) -> list[tuple[date, int, str, str | None]] | None:
     """Open the player's history page and parse its Transfers table."""
     page.goto(f"{BASE_URL}/marcos_jog.asp?jog_id={player_id}")
     try:

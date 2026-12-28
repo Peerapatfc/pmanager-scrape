@@ -42,13 +42,27 @@ def test_snapshot_without_figures_is_none():
 
 HISTORY = ('<div id="tabela_titulo">Transfers</div><table class="table_border">'
            '<tr><td>Date</td><td>Of</td><td>To</td><td>Value</td></tr>'
-           '<tr class="list1"><td>08/11/2026</td><td>A</td><td>B</td><td>3.118.000 baht</td></tr>'
+           '<tr class="list1"><td>08/11/2026</td><td>A</td><td><a href=ver_equipa.asp?equipa=31245>B.L.D. Vanspor</a></td><td>3.118.000 baht</td></tr>'
            '<tr class="list2"><td>27/03/2026</td><td>C</td><td>A</td><td>15.450.000 baht</td></tr></table>')
 
 
 def test_parse_transfers():
-    assert lh.parse_transfers(HISTORY) == [(date(2026, 11, 8), 3_118_000), (date(2026, 3, 27), 15_450_000)]
+    assert lh.parse_transfers(HISTORY) == [
+        (date(2026, 11, 8), 3_118_000, "B.L.D. Vanspor", "31245"), (date(2026, 3, 27), 15_450_000, "A", None)]
     assert lh.parse_transfers("<html>error</html>") is None
+
+
+# what page.content() returns: the browser keeps the first of the site's two class attributes and adds tbody
+REAL = ('<div id="tabela_titulo">Transfers&nbsp; </div><br><table class="table_border" width="75%"><tbody>'
+        '<tr class="table_header"><td>Date</td><td>Of</td><td>To</td><td>Value</td></tr>'
+        '<tr class="list1"><td><div>27/12/2026</div></td>'
+        '<td><div><a href="ver_equipa.asp?equipa=29450">A Cascata/Uzhhorod </a></div></td>'
+        '<td><div><a href="ver_equipa.asp?equipa=31245">B.L.D. Vanspor</a></div></td>'
+        '<td><div>57.972.200 baht</div></td></tr></tbody></table>')
+
+
+def test_parse_transfers_reads_the_table_as_the_browser_returns_it():
+    assert lh.parse_transfers(REAL) == [(date(2026, 12, 27), 57_972_200, "B.L.D. Vanspor", "31245")]
 
 
 def test_a_player_never_transferred_has_an_empty_history():
@@ -60,25 +74,26 @@ def test_a_player_never_transferred_has_an_empty_history():
 
 def test_sale_on_deadline_day_is_sold():
     d = date(2026, 12, 27)
-    assert lh.match_sale([(d, 5)], DL, date(2026, 12, 28)) == {"status": "sold", "sale_price": 5, "sale_date": d.isoformat()}
+    assert lh.match_sale([(d, 5, "B", "2")], DL, date(2026, 12, 28)) == {
+        "status": "sold", "sale_price": 5, "sale_date": d.isoformat(), "buyer_team": "B", "buyer_team_id": "2"}
 
 
 def test_off_a_ten_minute_mark_only_the_day_of_the_next_mark_counts():
     today = date(2026, 12, 28)
     mid_day = DL.replace(hour=10, minute=35)  # moves at 10:40 the same day
-    assert lh.match_sale([(date(2026, 12, 28), 5)], mid_day, today) is None  # a later listing's sale
+    assert lh.match_sale([(date(2026, 12, 28), 5, "B", "2")], mid_day, today) is None  # a later listing's sale
     late = DL.replace(hour=23, minute=55)  # moves at 00:00 the next day
-    assert lh.match_sale([(date(2026, 12, 27), 5)], late, today) is None  # an earlier listing's sale
-    assert lh.match_sale([(date(2026, 12, 28), 5)], late, today)["sale_price"] == 5
+    assert lh.match_sale([(date(2026, 12, 27), 5, "B", "2")], late, today) is None  # an earlier listing's sale
+    assert lh.match_sale([(date(2026, 12, 28), 5, "B", "2")], late, today)["sale_price"] == 5
 
 
 def test_on_a_ten_minute_mark_both_days_count():
     for d in (date(2026, 12, 27), date(2026, 12, 28)):
-        assert lh.match_sale([(d, 5)], DL.replace(hour=23, minute=50), date(2026, 12, 28))["status"] == "sold"
+        assert lh.match_sale([(d, 5, "B", "2")], DL.replace(hour=23, minute=50), date(2026, 12, 28))["status"] == "sold"
 
 
 def test_an_older_transfer_is_not_this_sale():
-    old = [(date(2026, 11, 8), 3_118_000)]
+    old = [(date(2026, 11, 8), 3_118_000, "B", "2")]
     assert lh.match_sale(old, DL, date(2026, 12, 28)) is None          # can still show up
     assert lh.match_sale(old, DL, date(2026, 12, 30)) == {"status": "unsold"}
 
@@ -88,7 +103,7 @@ def test_unreadable_history_stays_open():
 
 
 def test_the_deadline_day_transfer_beats_a_resale_the_next_day():
-    transfers = [(date(2026, 12, 28), 999), (date(2026, 12, 27), 5)]  # newest first, as on the page
+    transfers = [(date(2026, 12, 28), 999, "C", "3"), (date(2026, 12, 27), 5, "B", "2")]  # newest first, as on the page
     assert lh.match_sale(transfers, DL, date(2026, 12, 28))["sale_price"] == 5
 
 
@@ -98,7 +113,7 @@ def test_rows_that_cannot_be_parsed_are_not_an_empty_history():
 
 FIGURES = "<span>Estimated Transfer Value</span><b>20.000.000 baht</b>"
 SALE = ('<div id="tabela_titulo">Transfers</div><table class="table_border">'
-        '<tr class="list1"><td>20/12/2026</td><td>A</td><td>B</td><td>3.118.000 baht</td></tr></table>')
+        '<tr class="list1"><td>20/12/2026</td><td>A</td><td><a href=ver_equipa.asp?equipa=31245>B</a></td><td>3.118.000 baht</td></tr></table>')
 OPEN_SALE = {"player_id": "9", "name": "Z", "deadline": "2026-12-20T10:00:00+00:00"}
 
 
@@ -183,7 +198,8 @@ def test_a_sale_updates_only_its_own_listing(monkeypatch):
     assert lh.process(FakePage({"9": SALE}), [], [OPEN_SALE], table, False) == (0, 1)
     [(values, where)] = table.updates
     assert values.pop("checked_at")
-    assert values == {"status": "sold", "sale_price": 3_118_000, "sale_date": "2026-12-20"}
+    assert values == {"status": "sold", "sale_price": 3_118_000, "sale_date": "2026-12-20",
+                      "buyer_team": "B", "buyer_team_id": "31245"}
     assert where == {"player_id": "9", "deadline": OPEN_SALE["deadline"]}
 
 
