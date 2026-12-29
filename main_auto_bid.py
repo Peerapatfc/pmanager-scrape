@@ -2,11 +2,14 @@
 
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (1M, below the dashboard "good" tier) and whose deadline is
-within ``DEADLINE_MINUTES``, then opens each negotiation page and bids bids x Bids Average plus a random 1-5% margin, at most half the
-Estimated Transfer Value (``max_bid``), unless the page's own figures say it is not worth it.
+within ``DEADLINE_MINUTES``, then opens each negotiation page and bids just above the most the best other bid can be
+(``others_best``) plus a 5% buffer and a random 1-5% margin, at most half the Estimated Transfer Value (``max_bid``), unless
+the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
-Value, less 20%, then less 20% (low) or 5% (high). We bid bids x average plus a random 1-5%, never above half the Estimated Transfer Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
+Value, less 20%, then less 20% (low) or 5% (high). Every other bid is at least the asking price, so the best of them is at
+most bids x average - (bids - 1) x asking; we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
+Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
 already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
 has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
 
@@ -43,7 +46,7 @@ QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good"
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
 MIN_YOUNG_POTENTIAL = "Good"
 MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
-MAX_BID_CAP = 40_000_000  # skip when our bid (bids x average plus a random margin, at most half the ETV) is above this
+MAX_BID_CAP = 40_000_000  # skip when our bid (others_best plus buffer and margin, at most half the ETV) is above this
 ETV_MIN = 11_000_000  # skip players whose Estimated Transfer Value is not above this
 ETV_MAX_FLOOR = 40_000_000  # highest Estimated Transfer Value we go for while money is short ...
 ETV_FUNDS_DIVISOR = 4  # ... once funds / 4 is higher than the floor (funds above 160M), the limit is funds / 4
@@ -52,7 +55,8 @@ DAYTRADE_CUT = (0.20, 0.05)
 PAGE_DELAY = 1.0  # seconds between candidates: pages opened back to back came back without their figures
 PAGE_RETRY_WAIT = 5.0  # seconds before the one reload of a negotiation page that shows no Estimated Transfer Value
 MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of listings nobody has bid on)
-OVERBID_RANGE = (0.01, 0.05)  # random margin over bids x Bids Average, so our offers are not a fixed pattern
+OVERBID_RANGE = (0.01, 0.05)  # random margin, so our offers are not a fixed pattern
+BID_BUFFER = 0.05  # extra margin when others have bid: room for bids that arrive after we read the page
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
 
@@ -85,6 +89,11 @@ def max_etv(funds: float) -> float:
 def max_bid(etv: float) -> int:
     """Highest bid (and highest asking price) we accept for an Estimated Transfer Value: half of it, rounded to thousands."""
     return round(etv / 2 / 1000) * 1000
+
+
+def others_best(bids: int, bids_avg: float, asking: float) -> float:
+    """Most the best other bid can be: every one of them is at least the asking price."""
+    return bids * bids_avg - (bids - 1) * asking
 
 
 def daytrade_range(etv: float) -> tuple[int, int]:
@@ -136,9 +145,10 @@ def decide(
             return None, f"bids average {bids_avg:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
         if bids_avg <= 0:
             return None, "bids average not readable"
-        # The other clubs' bids add up to bids x average. Bid that plus a small random margin, but never above half
-        # the ETV and never below the page's own asking price (the minimum the game accepts).
-        total = round(bids * bids_avg * (1 + rng.uniform(*OVERBID_RANGE)) / 1000) * 1000
+        # Bid above the best the other clubs can have offered, but never above half the ETV and never below the
+        # page's own asking price (the minimum the game accepts).
+        margin = 1 + BID_BUFFER + rng.uniform(*OVERBID_RANGE)
+        total = round(others_best(bids, bids_avg, asking) * margin / 1000) * 1000
         bid = int(max(min(total, ceiling), asking))
     if bid > MAX_BID_CAP:
         return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"

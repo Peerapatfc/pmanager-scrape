@@ -287,7 +287,7 @@ One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_
 | Bot Scout | `bot_scout.yml` | Fri 4 AM UTC | Full league traversal for BOT teams |
 | Bot Evaluate | `bot_evaluate.yml` | Daily 2 AM UTC | Evaluate batch of ~2,200 players |
 | Scraper | `scraper.yml` | Scheduled | Full transfer market scrape |
-| Auto-Bid | `auto_bid.yml` | External: Cloudflare Worker `dispatcher` every 15 min, `workflow_dispatch` only | Bid on high-profit listings ending within 30 min (ETV above 11M, up to 40M or funds/4 above 160M funds); bid = bids x average + random 1-5%, at most ETV/2 and at least the asking price (asking above ETV/2 is skipped) (dry-run unless `AUTO_BID_LIVE=true`) |
+| Auto-Bid | `auto_bid.yml` | External: Cloudflare Worker `dispatcher` every 15 min, `workflow_dispatch` only | Bid on high-profit listings ending within 30 min (ETV above 11M, up to 40M or funds/4 above 160M funds); bid = (bids x average - (bids - 1) x asking) + 5% + random 1-5% (nobody bid yet: asking + 1-5%), at most ETV/2 and at least the asking price (asking above ETV/2 is skipped) (dry-run unless `AUTO_BID_LIVE=true`) |
 | Auto-Bid: `history` job | `auto_bid.yml` | After the `bid` job | Fill `listing_history` (a manual run with `deadline_minutes` is a dry-run) |
 | Market Analysis | `market_analysis.yml` | Scheduled | Generate Telegram alerts |
 | Final Prices | `final_prices.yml` | Hourly | Update historical sale prices |

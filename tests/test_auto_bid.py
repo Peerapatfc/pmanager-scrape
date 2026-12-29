@@ -28,16 +28,25 @@ def test_max_bid_is_half_the_etv():
 
 
 def test_bids_bids_times_average_plus_margin_when_below_half_the_etv():
-    # 3 bids x 3,100,200 = 9,300,600; +3% = 9,579,618 -> 9,580,000 (below half the ETV, 13,198,000)
+    # asking 0: 3 bids x 3,100,200 = 9,300,600; +3% and the 5% buffer = 10,044,648 -> 10,045,000 (below half the ETV)
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
-    assert bid == 9_580_000
+    assert bid == 10_045_000
 
 
-def test_margin_is_random_between_one_and_five_percent():
+def test_others_highest_possible_bid_leaves_the_others_at_the_asking_price():
+    # 2 bids averaging 6M, asking 5M: the other one bid at least 5M, so the best is at most 12M - 5M = 7M; +8%
+    bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 5_000_000, "bids": 2, "bids_avg": 6_000_000})
+    assert bid == 7_560_000
+    # 4 bids: 24M - 3 x 5M = 9M; +8%
+    bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 5_000_000, "bids": 4, "bids_avg": 6_000_000})
+    assert bid == 9_720_000
+
+
+def test_margin_is_the_buffer_plus_a_random_one_to_five_percent():
     seen = set()
     for _ in range(200):
         bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "rng": random, "bids": 2, "bids_avg": 1_500_000})
-        assert 3_030_000 <= bid <= 3_150_000  # 3,000,000 +1% .. +5%
+        assert 3_180_000 <= bid <= 3_300_000  # 3,000,000 +6% .. +10%
         seen.add(bid)
     assert len(seen) > 5
 
@@ -47,19 +56,19 @@ ETV_MAX_7_5M = 19_736_842
 
 
 def test_bid_is_capped_at_half_the_etv():
-    # 2 bids x 5,000,000 = 10,000,000; +3% = 10,300,000 is above half the ETV -> bid 9,868,000
+    # 2 bids x 5,000,000 = 10,000,000; +8% = 10,800,000 is above half the ETV -> bid 9,868,000
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
     assert bid == 9_868_000
 
 
 def test_bids_a_little_over_even_when_under_the_range():
-    # 2 bids x 1,500,000 = 3,000,000; +3% -> 3,090,000, even though that is under the range's low end
+    # 2 bids x 1,500,000 = 3,000,000; +8% -> 3,240,000, even though that is under the range's low end
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 1_500_000})
-    assert bid == 3_090_000
+    assert bid == 3_240_000
 
 
 def test_never_bids_below_the_asking_price():
-    # 2 x 400,000 = 800,000 (+3% = 824,000) but the page asks 890,000
+    # 2 x 400,000 - 890,000 is below zero, and the page asks 890,000
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 400_000, "asking": 890_000})
     assert bid == 890_000
 
@@ -87,11 +96,11 @@ def test_no_bids_and_zero_asking_opens_at_minimum_bid_plus_random_margin():
 def test_asking_up_to_half_the_etv_is_used_and_above_it_skipped():
     # ETV 26,396,100: day-trade max is 10.03M, half the ETV is 13.198M. Others' average is never below the asking price.
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_000_000, "asking": 10_000_000})
-    assert bid == 10_300_000  # 10M +3%
+    assert bid == 10_800_000  # 10M +8%
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 12_000_000, "asking": 12_000_000})
-    assert bid == 12_360_000  # above the day-trade max, within half the ETV
+    assert bid == 12_960_000  # above the day-trade max, within half the ETV
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_000_000, "asking": 13_000_000})
-    assert bid == 13_198_000  # 13M +3% is over half the ETV -> capped
+    assert bid == 13_198_000  # 13M +8% is over half the ETV -> capped
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_300_000, "asking": 13_300_000})
     assert bid is None and "half the Estimated Transfer Value" in why
 
@@ -141,13 +150,13 @@ def test_etv_limit_follows_the_funds():
 
 
 def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> half the ETV 53.1M. 2 x 19M = 38M, +3% = 39.14M: under the 40M cap, so it goes ahead
-    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 19_000_000})
-    assert bid == 39_140_000
-    # ETV 130M -> half the ETV 65M. 2 x 30M +3% = 61.8M is under it, so that is the bid, over the 40M cap
+    # ETV 106.25M -> half the ETV 53.1M. 2 x 18M = 36M, +8% = 38.88M: under the 40M cap, so it goes ahead
+    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 18_000_000})
+    assert bid == 38_880_000
+    # ETV 130M -> half the ETV 65M. 2 x 30M +8% = 64.8M is under it, so that is the bid, over the 40M cap
     bid, why = ab.decide(etv=130_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 30_000_000})
     assert bid is None and "cap" in why
-    # bid 9.58M but only 8M available
+    # bid 10.0M but only 8M available
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200, "funds": 8_000_000})
     assert bid is None and "funds" in why
 
