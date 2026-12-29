@@ -38,7 +38,8 @@ UNSOLD_AFTER_DAYS = 3  # days after the deadline date without a transfer before 
 def due_snapshots(rows: list[dict], now: datetime, minutes: int = SNAPSHOT_MINUTES) -> list[dict]:
     """Listings ending within ``minutes``, each with its parsed deadline under ``dl``.
 
-    Highest Estimated Transfer Value first, at most ``SNAPSHOTS_PER_RUN``.
+    At most ``SNAPSHOTS_PER_RUN``, the highest Estimated Transfer Values, returned in deadline order: a run takes minutes,
+    so a listing read out of order can close before its turn.
     """
     out = []
     for r in rows:
@@ -46,7 +47,7 @@ def due_snapshots(rows: list[dict], now: datetime, minutes: int = SNAPSHOT_MINUT
         if dl and now < dl <= now + timedelta(minutes=minutes):
             out.append({**r, "dl": dl})
     out.sort(key=lambda r: -float(r.get("estimated_value") or 0))
-    return out[:SNAPSHOTS_PER_RUN]
+    return sorted(out[:SNAPSHOTS_PER_RUN], key=lambda r: r["dl"])
 
 
 def _listing_fields(row: dict, now: datetime) -> dict:
@@ -197,6 +198,9 @@ def process(page, snapshots: list[dict], open_sales: list[dict], table, dry_run:
     taken = settled = 0
     for row in snapshots:  # first: these listings are about to close
         name = row.get("name")
+        if datetime.now(timezone.utc) >= row["dl"]:  # its negotiation page no longer shows any figures
+            logger.info("%s: closed before its turn.", name)
+            continue
         try:
             time.sleep(PAGE_DELAY)
             loaded = load_negotiation(page, f"{BASE_URL}/comprar_jog_lista.asp?jg_id={row['id']}", name)

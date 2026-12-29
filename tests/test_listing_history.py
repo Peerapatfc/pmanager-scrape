@@ -21,10 +21,17 @@ def test_due_snapshots_keeps_only_listings_ending_within_30_minutes():
     assert [r["id"] for r in lh.due_snapshots(rows, NOW)] == ["in"]
 
 
-def test_due_snapshots_takes_the_most_valuable_first_and_caps_the_run():
+def test_due_snapshots_caps_the_run_at_the_most_valuable():
     rows = [{"id": str(i), "deadline": "2026-12-27 10:58:00", "estimated_value": i} for i in range(200)]
     ids = [r["id"] for r in lh.due_snapshots(rows, NOW)]
-    assert ids == [str(i) for i in range(199, 49, -1)]
+    assert sorted(ids, key=int) == [str(i) for i in range(50, 200)]
+
+
+def test_due_snapshots_reads_the_picked_listings_in_deadline_order():
+    rows = [{"id": "rich", "deadline": "2026-12-27 10:55:00", "estimated_value": 30},
+            {"id": "soon", "deadline": "2026-12-27 10:32:00", "estimated_value": 10},
+            {"id": "mid", "deadline": "2026-12-27 10:45:00", "estimated_value": 20}]
+    assert [r["id"] for r in lh.due_snapshots(rows, NOW)] == ["soon", "mid", "rich"]
 
 
 def test_snapshot_keeps_a_zero_asking_price():
@@ -173,8 +180,11 @@ class FakeTable:
         return self
 
 
-def snapshot(pid):
-    return {**ROW, "id": pid, "dl": DL}
+STILL_OPEN = datetime(2099, 1, 1, tzinfo=timezone.utc)  # process() compares the deadline with the real clock
+
+
+def snapshot(pid, dl=STILL_OPEN):
+    return {**ROW, "id": pid, "dl": dl}
 
 
 def test_one_failing_player_does_not_stop_the_rest(monkeypatch):
@@ -190,6 +200,17 @@ def test_a_page_without_figures_writes_nothing(monkeypatch):
     table = FakeTable()
     assert lh.process(FakePage({"1": "<html>error</html>"}), [snapshot("1")], [], table, False) == (0, 0)
     assert table.upserts == [] and table.updates == []
+
+
+def test_a_listing_that_closed_while_queued_is_not_opened(monkeypatch):
+    monkeypatch.setattr(lh.time, "sleep", lambda s: None)
+    table = FakeTable()
+    page = FakePage({"1": FIGURES, "2": FIGURES})
+    opened, goto = [], page.goto
+    page.goto = lambda url: (opened.append(url.rsplit("=", 1)[1]), goto(url))
+    closed = snapshot("1", datetime(2020, 1, 1, tzinfo=timezone.utc))
+    assert lh.process(page, [closed, snapshot("2")], [], table, False) == (1, 0)
+    assert opened == ["2"] and [r["player_id"] for r, _ in table.upserts] == ["2"]
 
 
 def test_a_sale_updates_only_its_own_listing(monkeypatch):
