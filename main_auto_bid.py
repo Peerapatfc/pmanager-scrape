@@ -33,6 +33,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import requests
 from bs4 import BeautifulSoup
 
 from src.config import config
@@ -63,6 +64,7 @@ OVERBID_RANGE = (0.01, 0.05)  # random margin, so our offers are not a fixed pat
 BID_BUFFER = 0.05  # extra margin when others have bid: room for bids that arrive after we read the page
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
+OWNER_TZ = ZoneInfo("Asia/Bangkok")  # times in the Telegram message
 
 
 def parse_db_deadline(value: str | None) -> datetime | None:
@@ -343,6 +345,20 @@ def load_negotiation(page, url: str, name: str) -> tuple[str, "BeautifulSoup"] |
     return None
 
 
+def notify_bids(lines: list[str]) -> None:
+    """One Telegram message for the bids of this run. Never raises: a failed message must not fail the run."""
+    if not lines or not (config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID):
+        return
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id": config.TELEGRAM_CHAT_ID, "text": "\n".join(["Auto-bid:", *lines])}, timeout=10)
+        if not response.ok:
+            logger.warning("Telegram message not sent (HTTP %s).", response.status_code)
+    except Exception as exc:  # the type only: the message of a requests error holds the URL, and so the token
+        logger.warning("Telegram message not sent (%s).", type(exc).__name__)
+
+
 def write_check_output(found: bool) -> None:
     """Write ``found=true|false`` for the workflow's later steps (``$GITHUB_OUTPUT``; nothing outside Actions)."""
     path = os.getenv("GITHUB_OUTPUT")
@@ -379,6 +395,7 @@ def main(check: bool = False) -> None:
     scraper = BaseScraper(base_url=BASE_URL)
     scraper.start(headless=True)
     committed, placed = 0.0, 0
+    told: list[str] = []
     try:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
         page = scraper.page
@@ -400,11 +417,13 @@ def main(check: bool = False) -> None:
                     continue
                 stat = lambda *labels: next((v for v in (read_stat(soup, lb) for lb in labels) if v is not None), None)  # noqa: E731
                 asking_txt = stat("Asking Price for Bid")
+                bids = int(clean_currency(stat("Bids") or "0"))
+                bids_avg = clean_currency(stat("Bids Average (Scout)", "Average of the other clubs' bids (Scout)") or "0")
                 bid, why = decide(
                     etv=clean_currency(stat("Estimated Transfer Value") or "0"),
                     asking=clean_currency(asking_txt) if asking_txt is not None else None,
-                    bids=int(clean_currency(stat("Bids") or "0")),
-                    bids_avg=clean_currency(stat("Bids Average (Scout)", "Average of the other clubs' bids (Scout)") or "0"),
+                    bids=bids,
+                    bids_avg=bids_avg,
                     funds=num_after(text, "Available Funds"),
                     committed=committed,
                     wages_sum=num_after(text, "Wages Sum"),
@@ -436,12 +455,15 @@ def main(check: bool = False) -> None:
                 place_bid(page, bid)
                 committed += bid
                 placed += 1
+                told.append(f"{name} {bid:,} ({bids} บิด เฉลี่ย {bids_avg:,.0f}) หมดเวลา "
+                            f"{c['dl'].astimezone(OWNER_TZ):%H:%M}")
                 logger.info("%s: BID PLACED, %s. Page now: %s | %s", name, why, page.url,
                             page.inner_text("body")[:200].replace("\n", " "))
             except Exception as e:  # one bad page must not stop the rest
                 logger.error("%s: failed: %s", name, e)
     finally:
         scraper.stop()
+        notify_bids(told)  # here too, so bids already placed are reported when the run fails later
     logger.info("Done: %d bid(s) placed, %s committed.", placed, f"{committed:,.0f}")
 
 

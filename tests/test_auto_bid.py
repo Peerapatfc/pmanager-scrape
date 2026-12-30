@@ -2,6 +2,7 @@
 
 import random
 from datetime import date, datetime, timezone
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -368,3 +369,45 @@ def test_ratio_uses_the_exact_number_of_bids_once_it_has_enough_sales():
     assert ab.ratio_for(ratios, 5) == ratios["4+"]  # 9 sales: not enough, so the wider group
     assert ab.ratio_for(ratios, 11) == pytest.approx(1.5)  # 10 or more are one group
     assert ab.ratio_for(ratios, 2) is None
+
+
+def test_notify_sends_one_message_and_keeps_the_token_out_of_the_log(monkeypatch, caplog):
+    sent = []
+    monkeypatch.setattr(ab.config, "TELEGRAM_BOT_TOKEN", "TOKEN123")
+    monkeypatch.setattr(ab.config, "TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(ab.requests, "post", lambda url, **kw: sent.append((url, kw)) or MagicMock(ok=True))
+    ab.notify_bids([])
+    assert sent == []
+    ab.notify_bids(["A 1,000", "B 2,000"])
+    assert len(sent) == 1
+    assert sent[0][1]["data"] == {"chat_id": "42", "text": "Auto-bid:\nA 1,000\nB 2,000"}
+    assert sent[0][1]["timeout"] == 10
+
+    def boom(url, **kw):
+        raise ab.requests.ConnectionError(f"cannot reach {url}")
+
+    monkeypatch.setattr(ab.requests, "post", boom)
+    ab.notify_bids(["A 1,000"])  # must not raise
+    assert "ConnectionError" in caplog.text and "TOKEN123" not in caplog.text
+
+
+@pytest.mark.parametrize("live, expected", [("true", 1), ("false", 0)])
+def test_main_notifies_only_about_bids_it_placed(monkeypatch, live, expected):
+    told = []
+    deadline = datetime(2099, 1, 1, 19, 41, tzinfo=timezone.utc)
+    monkeypatch.setenv("AUTO_BID_LIVE", live)
+    monkeypatch.setattr(ab.config, "validate", lambda: None)
+    monkeypatch.setattr(ab, "candidates", lambda now: [{"id": "1", "name": "Giannini", "dl": deadline, "forecast_profit": 2e6}])
+    monkeypatch.setattr(ab, "load_sale_ratios", lambda: {})
+    page = MagicMock(url="https://www.pmanager.org/comprar_jog_lista.asp?jg_id=1")
+    page.inner_text.return_value = "ok"
+    monkeypatch.setattr(ab, "BaseScraper", lambda **kw: MagicMock(page=page))
+    monkeypatch.setattr(ab.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ab, "load_negotiation", lambda p, url, name: ("", None))
+    monkeypatch.setattr(ab, "read_stat", lambda soup, label: {"Bids": "6", "Bids Average (Scout)": "900,400"}.get(label))
+    monkeypatch.setattr(ab, "decide", lambda **kw: (2_085_000, "bid 2,085,000"))
+    monkeypatch.setattr(ab, "recent_sales", lambda text, today: [1] * ab.MIN_SALES_365)
+    monkeypatch.setattr(ab, "place_bid", lambda p, bid: None)
+    monkeypatch.setattr(ab, "notify_bids", told.extend)
+    ab.main()
+    assert told == ["Giannini 2,085,000 (6 บิด เฉลี่ย 900,400) หมดเวลา 02:41"][:expected]
