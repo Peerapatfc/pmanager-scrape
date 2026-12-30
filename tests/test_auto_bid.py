@@ -357,3 +357,14 @@ def test_load_sale_ratios_falls_back_to_the_formula_when_the_database_fails(monk
 
     monkeypatch.setattr(ab, "SupabaseManager", broken)
     assert ab.load_sale_ratios() == {}
+
+
+def test_ratio_uses_the_exact_number_of_bids_once_it_has_enough_sales():
+    def sales(bids, ratio, n):
+        return [{"bids_count": bids, "bids_avg": 1_000_000, "sale_price": ratio * 1_000_000}] * n
+
+    ratios = ab.sale_ratios(sales(4, 1.2, 10) + sales(5, 3.0, 9) + sales(12, 1.5, 6) + sales(15, 1.5, 4))
+    assert ab.ratio_for(ratios, 4) == pytest.approx(1.2)
+    assert ab.ratio_for(ratios, 5) == ratios["4+"]  # 9 sales: not enough, so the wider group
+    assert ab.ratio_for(ratios, 11) == pytest.approx(1.5)  # 10 or more are one group
+    assert ab.ratio_for(ratios, 2) is None

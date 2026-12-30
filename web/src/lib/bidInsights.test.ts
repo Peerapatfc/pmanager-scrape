@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { percentile, suggestPrices, summarize, type SoldRow } from "./bidInsights";
+import { byBidCount, percentile, suggestPrices, summarize, type SoldRow } from "./bidInsights";
 
 const row = (bids_count: number | null, bids_avg: number | null, sale_price: number | null) =>
   ({ bids_count, bids_avg, sale_price }) as SoldRow;
@@ -36,6 +36,19 @@ describe("summarize", () => {
   });
 });
 
+describe("byBidCount", () => {
+  const groups = byBidCount([row(1, 100, 101), row(4, 100, 150), row(9, 100, 250), row(10, 100, 300), row(14, 100, 500)]);
+
+  it("has one row per number of bids up to 9, then 10 or more, then all", () => {
+    expect(groups.map((g) => g.label)).toEqual([
+      "1 bid", "2 bids", "3 bids", "4 bids", "5 bids", "6 bids", "7 bids", "8 bids", "9 bids", "10 bids or more", "All",
+    ]);
+    expect(groups.map((g) => g.count)).toEqual([1, 0, 0, 1, 0, 0, 0, 0, 1, 2, 5]);
+    expect(groups[9].ratios?.p50).toBeCloseTo(4);
+    expect(groups[1].ratios).toBeNull();
+  });
+});
+
 describe("suggestPrices", () => {
   const groups = summarize([row(2, 1_000_000, 1_040_000), row(3, 1_000_000, 1_060_000)]);
 
@@ -45,6 +58,13 @@ describe("suggestPrices", () => {
 
   it("never suggests less than the asking price", () => {
     expect(suggestPrices(groups, 3, 1_000_000, 1_500_000)?.prices).toEqual({ p50: 1_500_000, p75: 1_500_000, p90: 1_500_000 });
+  });
+
+  it("uses the exact number of bids once it has 10 sales, otherwise the wider group", () => {
+    const rows = [...Array(10).fill(row(4, 100, 120)), ...Array(9).fill(row(5, 100, 300))];
+    const both = [...byBidCount(rows), ...summarize(rows)];
+    expect(suggestPrices(both, 4, 1_000_000, 0)?.group.label).toBe("4 bids");
+    expect(suggestPrices(both, 5, 1_000_000, 0)?.group.label).toBe("4 bids or more");
   });
 
   it("gives nothing without a bid, an average or sales to compare with", () => {

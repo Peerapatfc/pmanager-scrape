@@ -9,7 +9,8 @@ the page's own figures say it is not worth it.
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). Every other bid is at least the asking price, so the best of them is at
 most bids x average - (bids - 1) x asking (at least 50,000 each). Past sales in listing_history cap it at the
-average x the 90th percentile of sale/average for that number of bids; we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
+average x the 90th percentile of sale/average for that number of bids (the wider group 2-3 or 4+ while that number has
+under 10 sales); we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
 Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
 already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
 has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
@@ -99,9 +100,14 @@ def others_best(bids: int, bids_avg: float, asking: float) -> float:
     return bids * bids_avg - (bids - 1) * asking
 
 
-def bid_group(bids: int) -> str:
-    """Group of past sales to compare with (same groups as the dashboard's Bid Insights page)."""
-    return "1" if bids == 1 else "2-3" if bids <= 3 else "4+"
+def bid_groups(bids: int) -> tuple[str, str]:
+    """Groups of past sales to compare with, best first: this number of bids (10+ together), then the wider group."""
+    return "10+" if bids >= 10 else str(bids), "1" if bids == 1 else "2-3" if bids <= 3 else "4+"
+
+
+def ratio_for(ratios: dict[str, float], bids: int) -> float | None:
+    """The ratio of the best group that has enough sales (``sale_ratios`` leaves the others out)."""
+    return next((ratios[key] for key in bid_groups(bids) if key in ratios), None)
 
 
 def sale_ratios(rows: list[dict]) -> dict[str, float]:
@@ -109,7 +115,8 @@ def sale_ratios(rows: list[dict]) -> dict[str, float]:
     groups: dict[str, list[float]] = {}
     for r in rows:
         if r.get("bids_count") and r.get("bids_avg") and r.get("sale_price"):
-            groups.setdefault(bid_group(r["bids_count"]), []).append(float(r["sale_price"]) / float(r["bids_avg"]))
+            for key in set(bid_groups(r["bids_count"])):
+                groups.setdefault(key, []).append(float(r["sale_price"]) / float(r["bids_avg"]))
     out = {}
     for key, values in groups.items():
         if len(values) < MIN_RATIO_SAMPLES:
@@ -194,7 +201,7 @@ def decide(
         # page's own asking price (the minimum the game accepts).
         margin = 1 + BID_BUFFER + rng.uniform(*OVERBID_RANGE)
         best = others_best(bids, bids_avg, max(asking, MIN_BID))  # nobody can bid under MIN_BID
-        ratio = (ratios or {}).get(bid_group(bids))
+        ratio = ratio_for(ratios or {}, bids)
         if ratio and bids_avg * ratio < best:
             best, by_sales = bids_avg * ratio, f", capped by past sales x{ratio:.2f}"
         total = round(best * margin / 1000) * 1000

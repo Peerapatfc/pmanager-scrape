@@ -39,6 +39,14 @@ const GROUPS = [
   { key: "all", label: "All", min: 1, max: Infinity },
 ];
 
+// The table lists each number of bids on its own; GROUPS above is what a number with too few sales falls back to.
+const MIN_SAMPLES = 10; // same as auto-bid
+const TABLE_GROUPS = [
+  ...Array.from({ length: 9 }, (_, i) => ({ key: `${i + 1}`, label: i ? `${i + 1} bids` : "1 bid", min: i + 1, max: i + 1 })),
+  { key: "10+", label: "10 bids or more", min: 10, max: Infinity },
+  GROUPS[GROUPS.length - 1],
+];
+
 /** Value at fraction `q` of an ascending list, interpolated like Postgres `percentile_cont`. */
 export function percentile(sorted: number[], q: number): number {
   const at = (sorted.length - 1) * q;
@@ -52,8 +60,16 @@ export function isComparable(row: SoldRow): boolean {
 }
 
 export function summarize(rows: SoldRow[]): BidGroup[] {
+  return summarizeInto(GROUPS, rows);
+}
+
+export function byBidCount(rows: SoldRow[]): BidGroup[] {
+  return summarizeInto(TABLE_GROUPS, rows);
+}
+
+function summarizeInto(groups: typeof GROUPS, rows: SoldRow[]): BidGroup[] {
   const sales = rows.filter(isComparable);
-  return GROUPS.map((group) => {
+  return groups.map((group) => {
     const ratios = sales
       .filter((r) => r.bids_count! >= group.min && r.bids_count! <= group.max)
       .map((r) => r.sale_price! / r.bids_avg!)
@@ -74,7 +90,9 @@ export function summarize(rows: SoldRow[]): BidGroup[] {
  * @returns null when there is no bid, no average, or no past sale to compare with.
  */
 export function suggestPrices(groups: BidGroup[], bids: number, avg: number, asking: number) {
-  const group = groups.find((g) => g.key !== "all" && bids >= g.min && bids <= g.max);
+  // Groups for this exact number come first in `groups`, the wider one last (same choice as auto-bid).
+  const matching = groups.filter((g) => g.key !== "all" && bids >= g.min && bids <= g.max);
+  const group = matching.find((g) => g.count >= MIN_SAMPLES) ?? matching[matching.length - 1];
   if (!group?.ratios || !(avg > 0)) return null;
   // toFixed drops float noise (2_000_000 * 1.05 = 2100000.0000000005) before rounding up to a thousand
   const price = (ratio: number) => Math.max(asking || 0, Math.ceil(Number((avg * ratio).toFixed(2)) / 1000) * 1000);

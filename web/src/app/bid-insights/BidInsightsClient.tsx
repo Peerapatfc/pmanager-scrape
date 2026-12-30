@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { AlertCircle, ChartColumn, ChevronLeft, ChevronRight } from "lucide-react";
 
-import { isComparable, suggestPrices, summarize, type SoldRow } from "@/lib/bidInsights";
+import { byBidCount, isComparable, suggestPrices, summarize, type SoldRow } from "@/lib/bidInsights";
 import { PAGE_SIZE } from "@/lib/constants";
 import { formatDeadline } from "@/lib/utils";
 
@@ -28,7 +28,7 @@ export default function BidInsightsClient({ rows, error }: { rows: SoldRow[]; er
 
   const sales = rows.filter(isComparable);
   const groups = summarize(sales);
-  const suggestion = suggestPrices(groups, digits(bids), digits(avg), digits(asking));
+  const suggestion = suggestPrices([...byBidCount(sales), ...groups], digits(bids), digits(avg), digits(asking));
 
   const found = sales.filter((r) => (r.name ?? "").toLowerCase().includes(search.trim().toLowerCase()));
   const totalPages = Math.max(1, Math.ceil(found.length / PAGE_SIZE));
@@ -65,7 +65,7 @@ export default function BidInsightsClient({ rows, error }: { rows: SoldRow[]; er
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-800">
-            {groups.map((g) => (
+            {byBidCount(sales).map((g) => (
               <tr key={g.key} className={g.key === "all" ? "font-semibold" : ""}>
                 <td className={CELL}>{g.label}</td>
                 <td className={CELL}>
