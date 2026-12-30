@@ -3,12 +3,13 @@
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (1M, below the dashboard "good" tier) and whose deadline is
 within ``DEADLINE_MINUTES``, then opens each negotiation page and bids just above the most the best other bid can be
-(``others_best``) plus a 5% buffer and a random 1-5% margin, at most half the Estimated Transfer Value (``max_bid``), unless
+(``others_best``, lowered to what past sales show when that is less) plus a 5% buffer and a random 1-5% margin, at most half the Estimated Transfer Value (``max_bid``), unless
 the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). Every other bid is at least the asking price, so the best of them is at
-most bids x average - (bids - 1) x asking; we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
+most bids x average - (bids - 1) x asking (at least 50,000 each). Past sales in listing_history cap it at the
+average x the 90th percentile of sale/average for that number of bids; we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
 Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
 already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
 has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
@@ -55,6 +56,8 @@ DAYTRADE_CUT = (0.20, 0.05)
 PAGE_DELAY = 1.0  # seconds between candidates: pages opened back to back came back without their figures
 PAGE_RETRY_WAIT = 5.0  # seconds before the one reload of a negotiation page that shows no Estimated Transfer Value
 MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of listings nobody has bid on)
+RATIO_PERCENTILE = 0.9  # past sales: share that went for no more than average bid x the ratio we take
+MIN_RATIO_SAMPLES = 10  # fewer sales than this in a bid group and the formula is used alone
 OVERBID_RANGE = (0.01, 0.05)  # random margin, so our offers are not a fixed pattern
 BID_BUFFER = 0.05  # extra margin when others have bid: room for bids that arrive after we read the page
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
@@ -96,6 +99,44 @@ def others_best(bids: int, bids_avg: float, asking: float) -> float:
     return bids * bids_avg - (bids - 1) * asking
 
 
+def bid_group(bids: int) -> str:
+    """Group of past sales to compare with (same groups as the dashboard's Bid Insights page)."""
+    return "1" if bids == 1 else "2-3" if bids <= 3 else "4+"
+
+
+def sale_ratios(rows: list[dict]) -> dict[str, float]:
+    """``RATIO_PERCENTILE`` of sale price / average bid per bid group, for groups with enough sales."""
+    groups: dict[str, list[float]] = {}
+    for r in rows:
+        if r.get("bids_count") and r.get("bids_avg") and r.get("sale_price"):
+            groups.setdefault(bid_group(r["bids_count"]), []).append(float(r["sale_price"]) / float(r["bids_avg"]))
+    out = {}
+    for key, values in groups.items():
+        if len(values) < MIN_RATIO_SAMPLES:
+            continue
+        values.sort()
+        at = (len(values) - 1) * RATIO_PERCENTILE  # interpolated like Postgres percentile_cont
+        low, high = values[int(at)], values[min(int(at) + 1, len(values) - 1)]
+        out[key] = low + (at - int(at)) * (high - low)
+    return out
+
+
+def load_sale_ratios() -> dict[str, float]:
+    """Ratios from the sales in ``listing_history``; empty (formula only) when they cannot be read."""
+    try:
+        client = SupabaseManager().client
+        rows: list[dict] = []
+        while True:
+            page = client.table("listing_history").select("bids_count,bids_avg,sale_price").eq(
+                "status", "sold").order("deadline").order("player_id").range(len(rows), len(rows) + 999).execute().data or []
+            rows.extend(page)
+            if len(page) < 1000:
+                return sale_ratios(rows)
+    except Exception as exc:  # the bot must still bid when this table is unavailable
+        logger.warning("Past sales not readable (%s); bidding by the formula alone.", exc)
+        return {}
+
+
 def daytrade_range(etv: float) -> tuple[int, int]:
     """Day-trade bid range for an Estimated Transfer Value, rounded to thousands."""
     base = etv / 2 * (1 - DAYTRADE_BASE_CUT)
@@ -106,6 +147,7 @@ def daytrade_range(etv: float) -> tuple[int, int]:
 def decide(
     *, etv: float, asking: float | None, bids: int, bids_avg: float, funds: float,
     committed: float, wages_sum: float, wage_roof: float, min_wage: float, rng=random,
+    ratios: dict[str, float] | None = None,
 ) -> tuple[int | None, str]:
     """Decide whether to bid and how much.
 
@@ -120,6 +162,8 @@ def decide(
         wage_roof: Club wage roof.
         min_wage: Player's minimum asked wage.
         rng: Source of the random margin (``uniform(a, b)``); tests pass a fixed one.
+        ratios: Sale price / average bid per bid group from past sales (``sale_ratios``); it can only lower the
+            estimate of the best other bid, never raise it.
 
     Returns:
         ``(bid, reason)``; ``bid`` is ``None`` when the player is skipped.
@@ -134,6 +178,7 @@ def decide(
     low, high = daytrade_range(etv)
     if asking is None:  # label missing on the page; a listed "0 baht" is a real asking price (seller set no minimum)
         return None, "asking price not readable"
+    by_sales = ""
     ceiling = max_bid(etv)
     if asking > ceiling:  # the bid cannot be below the asking price nor above half the ETV
         return None, f"asking {asking:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
@@ -148,7 +193,11 @@ def decide(
         # Bid above the best the other clubs can have offered, but never above half the ETV and never below the
         # page's own asking price (the minimum the game accepts).
         margin = 1 + BID_BUFFER + rng.uniform(*OVERBID_RANGE)
-        total = round(others_best(bids, bids_avg, asking) * margin / 1000) * 1000
+        best = others_best(bids, bids_avg, max(asking, MIN_BID))  # nobody can bid under MIN_BID
+        ratio = (ratios or {}).get(bid_group(bids))
+        if ratio and bids_avg * ratio < best:
+            best, by_sales = bids_avg * ratio, f", capped by past sales x{ratio:.2f}"
+        total = round(best * margin / 1000) * 1000
         bid = int(max(min(total, ceiling), asking))
     if bid > MAX_BID_CAP:
         return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
@@ -156,7 +205,7 @@ def decide(
         return None, f"not enough funds ({funds - committed:,.0f} left, bid {bid:,})"
     if wage_roof and wages_sum + min_wage > wage_roof:
         return None, f"wage roof exceeded ({wages_sum + min_wage:,.0f} > {wage_roof:,.0f})"
-    return bid, f"bid {bid:,} (day-trade range {low:,}-{high:,}, {bids} bids, avg {bids_avg:,.0f})"
+    return bid, f"bid {bid:,} (day-trade range {low:,}-{high:,}, {bids} bids, avg {bids_avg:,.0f}{by_sales})"
 
 
 def num_after(text: str, label: str) -> float:
@@ -317,6 +366,9 @@ def main(check: bool = False) -> None:
     if not todo:
         return
 
+    ratios = load_sale_ratios()
+    logger.info("Past sales, sale/average at %d%%: %s", RATIO_PERCENTILE * 100,
+                ", ".join(f"{k} bids x{v:.2f}" for k, v in sorted(ratios.items())) or "none")
     scraper = BaseScraper(base_url=BASE_URL)
     scraper.start(headless=True)
     committed, placed = 0.0, 0
@@ -351,6 +403,7 @@ def main(check: bool = False) -> None:
                     wages_sum=num_after(text, "Wages Sum"),
                     wage_roof=num_after(text, "Wage Roof of Club"),
                     min_wage=num_after(text, "Minimum Asked Wage"),
+                    ratios=ratios,
                 )
                 if bid is None:
                     logger.info("%s: skip, %s.", name, why)

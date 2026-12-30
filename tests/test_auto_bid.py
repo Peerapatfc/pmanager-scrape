@@ -3,6 +3,8 @@
 import random
 from datetime import date, datetime, timezone
 
+import pytest
+
 import main_auto_bid as ab
 
 
@@ -28,9 +30,9 @@ def test_max_bid_is_half_the_etv():
 
 
 def test_bids_bids_times_average_plus_margin_when_below_half_the_etv():
-    # asking 0: 3 bids x 3,100,200 = 9,300,600; +3% and the 5% buffer = 10,044,648 -> 10,045,000 (below half the ETV)
+    # asking 0: 3 bids x 3,100,200 less the other two at the 50,000 minimum = 9,200,600; +8% -> 9,937,000
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
-    assert bid == 10_045_000
+    assert bid == 9_937_000
 
 
 def test_others_highest_possible_bid_leaves_the_others_at_the_asking_price():
@@ -46,7 +48,7 @@ def test_margin_is_the_buffer_plus_a_random_one_to_five_percent():
     seen = set()
     for _ in range(200):
         bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "rng": random, "bids": 2, "bids_avg": 1_500_000})
-        assert 3_180_000 <= bid <= 3_300_000  # 3,000,000 +6% .. +10%
+        assert 3_127_000 <= bid <= 3_245_000  # 2,950,000 +6% .. +10%
         seen.add(bid)
     assert len(seen) > 5
 
@@ -62,9 +64,9 @@ def test_bid_is_capped_at_half_the_etv():
 
 
 def test_bids_a_little_over_even_when_under_the_range():
-    # 2 bids x 1,500,000 = 3,000,000; +8% -> 3,240,000, even though that is under the range's low end
+    # 2 bids x 1,500,000 - 50,000 = 2,950,000; +8% -> 3,186,000, even though that is under the range's low end
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 1_500_000})
-    assert bid == 3_240_000
+    assert bid == 3_186_000
 
 
 def test_never_bids_below_the_asking_price():
@@ -150,9 +152,9 @@ def test_etv_limit_follows_the_funds():
 
 
 def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> half the ETV 53.1M. 2 x 18M = 36M, +8% = 38.88M: under the 40M cap, so it goes ahead
+    # ETV 106.25M -> half the ETV 53.1M. 2 x 18M - 50,000 = 35.95M, +8% = 38.83M: under the 40M cap, so it goes ahead
     bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 18_000_000})
-    assert bid == 38_880_000
+    assert bid == 38_826_000
     # ETV 130M -> half the ETV 65M. 2 x 30M +8% = 64.8M is under it, so that is the bid, over the 40M cap
     bid, why = ab.decide(etv=130_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 30_000_000})
     assert bid is None and "cap" in why
@@ -302,3 +304,56 @@ def test_load_negotiation_does_not_retry_a_page_that_moved(monkeypatch):
     fake_page_reading(monkeypatch, [])
     page = FakeNegotiationPage("x", moved_to="https://www.pmanager.org/default.asp")
     assert ab.load_negotiation(page, NEGOTIATION_URL, "Rui Belo") is None and page.loads == 1
+
+
+def sales(bids, *ratios):
+    return [{"bids_count": bids, "bids_avg": 1_000_000, "sale_price": round(r * 1_000_000)} for r in ratios]
+
+
+def test_sale_ratios_are_the_90th_percentile_per_bid_group():
+    rows = sales(1, *[1.0] * 9, 1.1) + sales(2, *[1.0] * 5) + sales(3, *[1.2] * 5) + sales(6, *[2.0] * 9)
+    rows += [{"bids_count": 0, "bids_avg": 0, "sale_price": 5}, {"bids_count": 5, "bids_avg": None, "sale_price": 5}]
+    got = ab.sale_ratios(rows)
+    assert got["1"] == pytest.approx(1.01)  # interpolated like percentile_cont
+    assert got["2-3"] == pytest.approx(1.2)
+    assert "4+" not in got  # 9 sales are too few to go by
+
+
+def test_past_sales_lower_the_estimate_of_the_best_other_bid():
+    # Ambrogio Giannini on the site: 6 bids, average 900,400, asking 0. x2.15 = 1,935,860; +8% -> 2,091,000
+    args = {**BASE, "bids": 6, "bids_avg": 900_400}
+    bid, why = ab.decide(etv=11_343_550, **args, ratios={"4+": 2.15})
+    assert bid == 2_091_000 and "past sales" in why
+
+
+def test_past_sales_never_raise_the_bid_and_missing_group_keeps_the_formula():
+    args = {**BASE, "bids": 2, "bids_avg": 1_500_000}
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"2-3": 3.0})[0] == 3_186_000
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"4+": 1.0})[0] == 3_186_000
+
+
+def test_load_sale_ratios_reads_every_page(monkeypatch):
+    rows = sales(2, *[1.1] * 1500)
+
+    class Query:
+        def select(self, *a): return self
+        def eq(self, *a): return self
+        def order(self, *a): return self
+        def range(self, start, end):
+            self.data = rows[start:end + 1]
+            return self
+        def execute(self): return self
+
+    seen = []
+    monkeypatch.setattr(ab, "sale_ratios", lambda got: seen.append(len(got)) or {})
+    monkeypatch.setattr(ab, "SupabaseManager", lambda: type("Db", (), {"client": type("C", (), {"table": lambda s, n: Query()})()})())
+    ab.load_sale_ratios()
+    assert seen == [1500]
+
+
+def test_load_sale_ratios_falls_back_to_the_formula_when_the_database_fails(monkeypatch):
+    def broken():
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(ab, "SupabaseManager", broken)
+    assert ab.load_sale_ratios() == {}
