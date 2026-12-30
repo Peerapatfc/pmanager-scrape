@@ -137,7 +137,7 @@ export default function BidInsightsClient({ rows, error }: { rows: SoldRow[]; er
           <table className="w-full text-sm text-left">
             <thead className="border-b border-neutral-800">
               <tr>
-                {["Player", "Pos", "Deadline", "Bids", "Average bid", "Asking", "Sale price", "Sale / average", "Buyer"].map((title) => (
+                {["Player", "Pos", "Est. value", "Deadline", "Bids", "Average bid", "Asking", "Sale price", "Sale / average", "Buyer"].map((title) => (
                   <th key={title} className={HEAD}>{title}</th>
                 ))}
               </tr>
@@ -147,6 +147,7 @@ export default function BidInsightsClient({ rows, error }: { rows: SoldRow[]; er
                 <tr key={`${r.player_id}-${r.deadline}`} className="hover:bg-neutral-800/40">
                   <td className={CELL}>{r.name ?? r.player_id}</td>
                   <td className={CELL}>{r.position ?? "—"}</td>
+                  <td className={CELL}>{money(r.estimated_value)}</td>
                   <td className={CELL}>{formatDeadline(r.deadline)}</td>
                   <td className={CELL}>{r.bids_count}</td>
                   <td className={CELL}>{money(r.bids_avg)}</td>
@@ -158,7 +159,7 @@ export default function BidInsightsClient({ rows, error }: { rows: SoldRow[]; er
               ))}
               {shown.length === 0 && (
                 <tr>
-                  <td className="px-4 py-8 text-center text-neutral-500" colSpan={9}>No sales found.</td>
+                  <td className="px-4 py-8 text-center text-neutral-500" colSpan={10}>No sales found.</td>
                 </tr>
               )}
             </tbody>
