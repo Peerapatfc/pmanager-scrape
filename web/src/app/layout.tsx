@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import Link from 'next/link';
-import { LayoutDashboard, Users, ArrowRightLeft, Bot, Swords, Shield, CalendarDays, LogOut, TrendingUp } from 'lucide-react';
+import { LayoutDashboard, Users, ArrowRightLeft, Bot, Swords, Shield, CalendarDays, LogOut, TrendingUp, ChartColumn } from 'lucide-react';
 import { logout } from './login/actions';
 import './globals.css';
 
@@ -60,6 +60,10 @@ export default function RootLayout({
               <TrendingUp size={20} />
               <span>AT Trends</span>
             </Link>
+            <Link href="/bid-insights" className="flex items-center space-x-3 px-3 py-2 rounded-lg transition-colors text-amber-400 hover:text-amber-300 hover:bg-amber-900/20">
+              <ChartColumn size={20} />
+              <span>Bid Insights</span>
+            </Link>
           </nav>
           <div className="p-4 border-t border-neutral-800">
             <form action={logout}>
@@ -75,13 +79,13 @@ export default function RootLayout({
         </aside>
 
         {/* Main Content */}
-        <div className="flex-1 flex flex-col min-h-screen">
+        <div className="flex-1 min-w-0 flex flex-col min-h-screen">
           {/* Mobile Header */}
           <header className="md:hidden flex items-center justify-between p-4 bg-neutral-950 border-b border-neutral-800">
             <h1 className="text-lg font-bold bg-linear-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
               PM Dashboard
             </h1>
-            <nav className="flex space-x-4">
+            <nav className="flex flex-wrap justify-end gap-x-4 gap-y-3">
               <Link href="/" className="text-neutral-400 hover:text-white"><LayoutDashboard size={20} /></Link>
               <Link href="/players" className="text-neutral-400 hover:text-white"><Users size={20} /></Link>
               <Link href="/transfers" className="text-neutral-400 hover:text-white"><ArrowRightLeft size={20} /></Link>
@@ -90,6 +94,7 @@ export default function RootLayout({
               <Link href="/squad" className="text-indigo-400 hover:text-indigo-300"><Shield size={20} /></Link>
               <Link href="/fixtures" className="text-rose-400 hover:text-rose-300"><CalendarDays size={20} /></Link>
               <Link href="/at-trends" className="text-teal-400 hover:text-teal-300"><TrendingUp size={20} /></Link>
+              <Link href="/bid-insights" className="text-amber-400 hover:text-amber-300"><ChartColumn size={20} /></Link>
               <form action={logout}>
                 <button type="submit" className="text-neutral-500 hover:text-neutral-300">
                   <LogOut size={20} />

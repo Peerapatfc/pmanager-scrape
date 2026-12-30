@@ -21,4 +21,6 @@ CREATE TABLE IF NOT EXISTS listing_history (
 );
 ALTER TABLE listing_history ADD COLUMN IF NOT EXISTS buyer_team TEXT, ADD COLUMN IF NOT EXISTS buyer_team_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_listing_history_open ON listing_history(deadline) WHERE status = 'open';
-ALTER TABLE listing_history ENABLE ROW LEVEL SECURITY;  -- ไม่มี policy: เข้าถึงได้เฉพาะ service key
+ALTER TABLE listing_history ENABLE ROW LEVEL SECURITY;  -- เขียนได้เฉพาะ service key
+DROP POLICY IF EXISTS "anon read" ON listing_history;
+CREATE POLICY "anon read" ON listing_history FOR SELECT TO anon USING (true);  -- หน้า /bid-insights

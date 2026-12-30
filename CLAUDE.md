@@ -221,7 +221,7 @@ pnpm start       # Start production server
 
 ### `listing_history` — How each transfer listing ended
 
-One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_history.sql`. `estimated_value`, `asking_price`, `bids_count`, `bids_avg` are the last figures read within 30 min of the deadline (`captured_at`). `status` is `open`, `sold` (`sale_price`, `sale_date`, `buyer_team`, `buyer_team_id`: a sold player moves at the next 10-minute mark after the deadline and the transfer must be dated that day; for a deadline exactly on a mark, the deadline day, else the next) or `unsold` (none after 3 days). `checked_at` is the last lookup: a listing is rechecked every 12 h, and left `open` after 14 days if its history cannot be read. A run reads at most 150 listings, the highest ETVs, in deadline order, and skips one that closed before its turn. A listing we have bid on redirects to `alterar_jog.asp`, so its row holds the `transfer_listings` ETV and asking price and no bid figures. Backend only (RLS on, no policy).
+One row per listing, key `(player_id, deadline)`; schema in `db_schemas/listing_history.sql`. `estimated_value`, `asking_price`, `bids_count`, `bids_avg` are the last figures read within 30 min of the deadline (`captured_at`). `status` is `open`, `sold` (`sale_price`, `sale_date`, `buyer_team`, `buyer_team_id`: a sold player moves at the next 10-minute mark after the deadline and the transfer must be dated that day; for a deadline exactly on a mark, the deadline day, else the next) or `unsold` (none after 3 days). `checked_at` is the last lookup: a listing is rechecked every 12 h, and left `open` after 14 days if its history cannot be read. A run reads at most 150 listings, the highest ETVs, in deadline order, and skips one that closed before its turn. A listing we have bid on redirects to `alterar_jog.asp`, so its row holds the `transfer_listings` ETV and asking price and no bid figures. Written by the backend only; the dashboard reads it (RLS on, `anon` SELECT only).
 
 ### `bot_opportunities` — Undervalued players from BOT teams
 
@@ -312,6 +312,7 @@ All workflows use `SUPABASE_URL`, `SUPABASE_KEY`, `PM_USERNAME`, `PM_PASSWORD`, 
 | `/squad` | `SquadClient.tsx` | `my_squad` + `players` + `saved_lineups` API | Squad builder with formation slots + saved lineups |
 | `/opponent-scout` | `OpponentScoutClient.tsx` | `opponent_plans` + `my_squad` | AT matchup analysis vs opponents |
 | `/fixtures` | `FixturesClient.tsx` | `fixtures` | Upcoming fixtures |
+| `/bid-insights` | `BidInsightsClient.tsx` | `listing_history` table | Sale price against the average bid, price calculator, past sales |
 
 All data is fetched server-side in `page.tsx` files and passed to `*Client.tsx` components for client-side interactivity (filtering, sorting, pagination).
 
