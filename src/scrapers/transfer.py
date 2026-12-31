@@ -19,6 +19,7 @@ from src import constants
 from src.core.logger import logger
 from src.core.utils import (
     clean_currency,
+    game_now,
     parse_quality,
     parse_skill_flags,
     read_bids_avg,
@@ -110,6 +111,43 @@ def parse_listed_players(soup: BeautifulSoup) -> dict[str, dict[str, Any]]:
     return players
 
 
+def parse_listed_market(soup: BeautifulSoup) -> dict[str, dict[str, Any]]:
+    """Read asking price, deadline and number of bids of each player on a search results page.
+
+    Returns:
+        Player id -> ``asking_price``, ``deadline`` (``"D/M/YYYY at HH:MM"``) and ``bids_count``.
+        Rows where any of them cannot be read are left out, so the price page is opened instead.
+    """
+    market: dict[str, dict[str, Any]] = {}
+    for row in soup.select("tr.sq-row"):
+        link = row.select_one("a.tlf-ico--buy[href*='jg_id=']")
+        price = row.select_one(".tlf-dl2")  # sits in the Ask. Price cell, after the figure
+        cell = row.select_one("td.tlf-c-dl")
+        if not (link and price and cell):
+            continue
+        text = cell.get_text(" ", strip=True)
+        if cell.select_one(".tlf-today") and re.fullmatch(r"\d{1,2}:\d{2}", text):
+            now = game_now()
+            deadline = f"{now.day}/{now.month}/{now.year} at {text}"
+        elif match := re.fullmatch(r"(\d{1,2}/\d{1,2})/(\d{2}) (\d{1,2}:\d{2})", text):
+            deadline = f"{match[1]}/20{match[2]} at {match[3]}"
+        else:
+            continue
+        bids = link.find("b")
+        if link.get("title") == "Without Bids":
+            bids_count = "0"
+        elif bids and bids.get_text(strip=True).isdigit():
+            bids_count = bids.get_text(strip=True)
+        else:
+            continue
+        market[re.search(r"jg_id=(\d+)", link["href"]).group(1)] = {
+            "asking_price": int(clean_currency(str(price.parent.contents[0]))),
+            "deadline": deadline,
+            "bids_count": bids_count,
+        }
+    return market
+
+
 def profile_unchanged(stored: dict[str, Any], listed: dict[str, Any]) -> bool:
     """True when a ``players`` row still matches the search page, so the profile page can be skipped.
 
@@ -145,6 +183,7 @@ class TransferScraper(BaseScraper):
         self._recent: deque[bool] = deque(maxlen=RATE_WINDOW)  # True = that request got a 429
         self._clean_streak = 0
         self.listed: dict[str, dict[str, Any]] = {}  # what the search pages showed, by player id
+        self.listed_market: dict[str, dict[str, Any]] = {}  # their price, deadline and bids, same source
 
     def _note_response(self, rate_limited: bool) -> None:
         """Slow the request spacing down after a 429 and speed it up after a clean streak."""
@@ -290,6 +329,7 @@ class TransferScraper(BaseScraper):
             soup = BeautifulSoup(self._fetch_html(current_url), "html.parser")
 
             self.listed.update(parse_listed_players(soup))
+            self.listed_market.update(parse_listed_market(soup))
 
             links = soup.find_all("a", href=re.compile(r"comprar_jog_lista\.asp\?jg_id="))
             page_players: list[str] = []
@@ -321,30 +361,9 @@ class TransferScraper(BaseScraper):
         logger.info("Total unique players found: %d", len(unique_players))
         return unique_players
 
-    def get_player_details(self, player_id: str, stored: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Scrape comprehensive data for a single player.
-
-        Visits two pages per player:
-        1. The negotiation page (``comprar_jog_lista.asp``) for financials.
-        2. The profile page (``ver_jogador.asp``) for skills and attributes. Skipped when
-           ``stored`` has the same age and skills as the search page showed.
-
-        Args:
-            player_id: Numeric player ID string from PManager.
-            stored: The player's ``players`` row, if there is one.
-
-        Returns:
-            Dictionary with keys: ``id``, ``url``, ``estimated_value``,
-            ``asking_price``, ``deadline``, ``bids_count``, ``bids_avg``,
-            ``name``, ``position``, ``age``, ``nationality``, plus any skill
-            names scraped from the profile page.
-        """
-        data: dict[str, Any] = {
-            "id": player_id,
-            "url": f"{self.base_url}/ver_jogador.asp?jog_id={player_id}",
-        }
-
-        # --- PART 1: Financials (Negotiation Page) ---
+    def _read_price_page(self, player_id: str) -> dict[str, Any]:
+        """Estimated value, asking price, deadline and bids from the negotiation page."""
+        data: dict[str, Any] = {}
         neg_url = f"{self.base_url}/comprar_jog_lista.asp?jg_id={player_id}"
         soup_neg = BeautifulSoup(self._fetch_html(neg_url), "html.parser")
 
@@ -393,6 +412,55 @@ class TransferScraper(BaseScraper):
 
         except Exception as e:
             logger.error("Error scraping financials for %s: %s", player_id, e, exc_info=True)
+
+        return data
+
+    def reuses_price(self, player_id: str, stored: dict[str, Any] | None, estimate: dict[str, Any] | None) -> bool:
+        """True when the price page can be skipped.
+
+        That takes a player who has not changed since the last run, the Estimated Transfer Value
+        read then, and no bids: the average bid is only shown on the price page.
+        """
+        listed = self.listed.get(player_id)
+        market = self.listed_market.get(player_id)
+        return bool(
+            stored and listed and market and estimate and estimate.get("estimated_value")
+            and market["bids_count"] == "0"
+            and estimate.get("quality") == listed["Quality"]
+            and profile_unchanged(stored, listed)
+        )
+
+    def get_player_details(
+        self, player_id: str, stored: dict[str, Any] | None = None, estimate: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Scrape comprehensive data for a single player.
+
+        Visits two pages per player:
+        1. The negotiation page (``comprar_jog_lista.asp``) for financials. Skipped when
+           :meth:`reuses_price` says the search page and the last run already hold them.
+        2. The profile page (``ver_jogador.asp``) for skills and attributes. Skipped when
+           ``stored`` has the same age and skills as the search page showed.
+
+        Args:
+            player_id: Numeric player ID string from PManager.
+            stored: The player's ``players`` row, if there is one.
+            estimate: The player's ``transfer_listings`` row from the last run, if there is one.
+
+        Returns:
+            Dictionary with keys: ``id``, ``url``, ``estimated_value``,
+            ``asking_price``, ``deadline``, ``bids_count``, ``bids_avg``,
+            ``name``, ``position``, ``age``, ``nationality``, plus any skill
+            names scraped from the profile page.
+        """
+        data: dict[str, Any] = {
+            "id": player_id,
+            "url": f"{self.base_url}/ver_jogador.asp?jog_id={player_id}",
+        }
+
+        if self.reuses_price(player_id, stored, estimate):
+            data.update(estimated_value=estimate["estimated_value"], bids_avg="0", **self.listed_market[player_id])
+        else:
+            data.update(self._read_price_page(player_id))
 
         listed = self.listed.get(player_id)
         if stored and listed and profile_unchanged(stored, listed):

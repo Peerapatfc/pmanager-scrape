@@ -76,6 +76,11 @@ def main() -> None:
             "Profile pages skipped (age and skills unchanged): %d",
             sum(pid in scraper.listed and profile_unchanged(row, scraper.listed[pid]) for pid, row in stored.items()),
         )
+        estimates = db.get_stored_estimates(player_ids)
+        logger.info(
+            "Price pages skipped (listed before, unchanged, no bids): %d",
+            sum(scraper.reuses_price(pid, stored.get(pid), estimates.get(pid)) for pid in player_ids),
+        )
 
         # Circuit breaker: once the site keeps refusing (429 after retries) on several players in a
         # row, stop hammering it and fail the run instead of saving a near-empty result.
@@ -97,7 +102,7 @@ def main() -> None:
                 return None
             logger.info("Get details: %s", pid)
             try:
-                details = scraper.get_player_details(pid, stored.get(pid))
+                details = scraper.get_player_details(pid, stored.get(pid), estimates.get(pid))
                 with lock:
                     streak = 0
             except LoggedOutError as e:

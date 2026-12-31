@@ -228,6 +228,21 @@ class SupabaseManager:
             logger.error("Failed to fetch stored profiles: %s", e)
             return {}
 
+    def get_stored_estimates(self, player_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Estimated value and Quality from the last run, by id. Empty on error, so every price page is read."""
+        try:
+            rows: list[dict[str, Any]] = []
+            for i in range(0, len(player_ids), 500):
+                rows += (
+                    self.client.table("transfer_listings")
+                    .select("id,estimated_value,quality")
+                    .in_("id", player_ids[i : i + 500]).execute().data or []
+                )
+            return {r["id"]: r for r in rows}
+        except Exception as e:
+            logger.error("Failed to fetch stored estimates: %s", e)
+            return {}
+
     def get_all_players(self) -> list[dict[str, Any]]:
         """Fetch all player records from the ``players`` table.
 

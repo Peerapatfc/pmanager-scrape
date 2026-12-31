@@ -92,7 +92,7 @@ def run_main(monkeypatch, tmp_path, db, pages, read=None):
     scraper.is_blocked.return_value = False
     scraper.listed = {}
     db.get_stored_profiles = MagicMock(return_value={})
-    scraper.get_player_details.side_effect = read or (lambda pid, _stored: (
+    scraper.get_player_details.side_effect = read or (lambda pid, *_: (
         (_ for _ in ()).throw(pages[pid]) if isinstance(pages[pid], Exception) else pages[pid]
     ))
     monkeypatch.setattr(main_all_transfer, "TransferScraper", lambda **_: scraper)
@@ -164,7 +164,7 @@ def test_logged_out_mid_run_logs_in_again_and_reads_the_rest(monkeypatch, tmp_pa
     ids = [str(i) for i in range(1, 51)]
     reads, session = [], {"alive": True}
 
-    def read(pid, _stored):
+    def read(pid, *_):
         reads.append(pid)
         if len(reads) == 10:
             session["alive"] = False  # the site drops the session; only a new login helps
@@ -179,7 +179,7 @@ def test_logged_out_mid_run_logs_in_again_and_reads_the_rest(monkeypatch, tmp_pa
 
 
 def test_gives_up_after_the_last_login_and_saves_what_it_has(monkeypatch, tmp_path):
-    def read(pid, _stored):
+    def read(pid, *_):
         if pid == "1":
             return details(pid)
         raise LoggedOutError("logged out")
@@ -196,3 +196,11 @@ def test_login_page_raises_logged_out_error():
     scraper.http.get.return_value = MagicMock(status_code=200, text='<input id="utilizador">')
     with pytest.raises(LoggedOutError):
         scraper._fetch_html("https://x")
+
+
+def test_stored_estimates_are_passed_to_the_scraper(monkeypatch, tmp_path):
+    table = FakeTable([{**listing("1"), "estimated_value": 5, "quality": "Good"}])
+    db = manager(table)
+    db.upsert_players = MagicMock()
+    scraper = run_main(monkeypatch, tmp_path, db, {"1": details("1")})
+    assert scraper.get_player_details.call_args[0][2]["estimated_value"] == 5
