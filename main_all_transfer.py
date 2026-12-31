@@ -4,7 +4,7 @@ Transfer market scraper entry point.
 Scrapes the full PManager transfer market, calculates ROI and profit
 metrics for each listing, then uploads the results to Supabase:
 
-- ``transfer_listings`` table: all current market opportunities.
+- ``transfer_listings`` table: all current market opportunities (ended ones are deleted).
 - ``players`` table: player attributes upserted from the same run.
 
 A CSV backup is also written to ``transfer_targets_all.csv``.
@@ -27,7 +27,7 @@ from src import constants
 from src.config import config
 from src.core.logger import logger
 from src.core.utils import clean_currency, parse_deadline
-from src.scrapers.transfer import RateLimitError, TransferScraper, meets_scrape_criteria
+from src.scrapers.transfer import RateLimitError, TransferScraper, meets_scrape_criteria, profile_unchanged
 from src.services.supabase_client import SupabaseManager
 
 
@@ -38,11 +38,13 @@ RATE_LIMIT_ABORT_STREAK = 5
 def main() -> None:
     """Run the full transfer market scrape and upload results to Supabase."""
     config.validate()
+    db = SupabaseManager()
 
     scraper = TransferScraper(base_url="https://www.pmanager.org")
     scraper.start(headless=config.HEADLESS_MODE)
 
     all_results = []
+    rejected: set[str] = set()  # read fine, but outside the scrape criteria
     rate_limited = False
 
     try:
@@ -56,6 +58,11 @@ def main() -> None:
             player_ids.extend(scraper.search_transfer_list(search_url=url, max_pages=150))
         player_ids = list(dict.fromkeys(player_ids))
         logger.info("Players matching quality/potential criteria: %d", len(player_ids))
+        stored = db.get_stored_profiles(player_ids)
+        logger.info(
+            "Profile pages skipped (age and skills unchanged): %d",
+            sum(pid in scraper.listed and profile_unchanged(row, scraper.listed[pid]) for pid, row in stored.items()),
+        )
 
         # Circuit breaker: once the site keeps refusing (429 after retries) on several players in a
         # row, stop hammering it and fail the run instead of saving a near-empty result.
@@ -72,7 +79,7 @@ def main() -> None:
                 return None
             logger.info("Get details: %s", pid)
             try:
-                details = scraper.get_player_details(pid)
+                details = scraper.get_player_details(pid, stored.get(pid))
                 with lock:
                     streak = 0
             except RateLimitError as e:
@@ -91,6 +98,7 @@ def main() -> None:
                 logger.info(
                     "Skip %s: quality=%s potential=%s", pid, details.get("Quality"), details.get("Potential")
                 )
+                rejected.add(pid)
                 return None
 
             # Calculate market metrics
@@ -168,8 +176,6 @@ def main() -> None:
     logger.info("Saved CSV to %s", csv_file)
 
     # Upload to Supabase
-    db = SupabaseManager()
-
     # Transfer listings
     market_cols = [
         "id", "name", "position", "age", "Quality", "quality_score", "Potential",
@@ -180,12 +186,13 @@ def main() -> None:
     df_market = df[existing_mcols].copy()
     df_market["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    db.replace_transfer_listings(df_market.to_dict(orient="records"))
+    # Players whose page failed this run stay in listed_ids, so their previous row is kept.
+    db.sync_transfer_listings(df_market.to_dict(orient="records"), set(player_ids) - rejected)
 
     # All players (attributes only — no financial columns)
     drop_cols = [
         "estimated_value", "asking_price", "buy_price", "value_diff",
-        "roi", "bids_count", "forecast_sell", "forecast_profit",
+        "roi", "forecast_sell", "forecast_profit",
     ]
     attr_cols = [c for c in df.columns if c not in drop_cols]
     db.upsert_players(df[attr_cols].to_dict(orient="records"))

@@ -49,6 +49,9 @@ class RateLimitError(RuntimeError):
 RATE_LIMIT_BACKOFF: tuple[float, ...] = (5.0, 15.0, 45.0)
 RATE_LIMIT_MAX_WAIT: float = 120.0
 
+#: Skills shown per player on the search page.
+SKILL_COUNT: int = 12
+
 
 #: Minimum seconds between two HTTP requests across all threads (``PM_REQUEST_DELAY`` overrides).
 REQUEST_MIN_INTERVAL: float = float(os.getenv("PM_REQUEST_DELAY", "0.7"))
@@ -68,6 +71,49 @@ def _retry_after(resp: Any) -> float | None:
         return max(0.0, float(resp.headers.get("Retry-After")))
     except (TypeError, ValueError):
         return None
+
+
+def parse_listed_players(soup: BeautifulSoup) -> dict[str, dict[str, Any]]:
+    """Read age, the 12 skills, Quality and Potential of each player on a search results page.
+
+    Returns:
+        Player id -> the values under the same keys :meth:`TransferScraper.get_player_details` uses.
+        Rows missing any of them are left out.
+    """
+    players: dict[str, dict[str, Any]] = {}
+    for row in soup.select("tr.sq-row"):
+        link = row.find("a", href=re.compile(r"jg_id=\d+"))
+        age = row.select_one(".tlf-c-age")
+        quality = row.select_one(".sq-qp .pm-qv")
+        potential = row.select_one(".sq-qp .inf-grade:not(.pm-qv):not(.pm-av)")
+        skills = {
+            item["title"]: int(value.get_text(strip=True))
+            for item in row.select(".sq-sks__i[title]")
+            if (value := item.select_one(".sq-sk")) and value.get_text(strip=True).isdigit()
+        }
+        if not (link and age and quality and potential and len(skills) == SKILL_COUNT):
+            continue
+        player: dict[str, Any] = {"age": age.get_text(strip=True), **skills}
+        player["Quality"], score = parse_quality(quality.get_text(" ", strip=True))
+        if score is not None:
+            player["quality_score"] = score
+        player["Potential"] = potential.get_text(" ", strip=True)
+        affected = row.select_one(".sq-qp .pm-av")
+        if affected:
+            player["Affected Quality"] = affected.get_text(" ", strip=True)
+        players[re.search(r"jg_id=(\d+)", link["href"]).group(1)] = player
+    return players
+
+
+def profile_unchanged(stored: dict[str, Any], listed: dict[str, Any]) -> bool:
+    """True when a ``players`` row still matches the search page, so the profile page can be skipped.
+
+    A row without ``skill_flags`` was never read from a profile page, so it does not count.
+    """
+    if stored.get("skill_flags") is None or str(stored.get("age")) != listed["age"]:
+        return False
+    skills = stored.get("skills") or {}
+    return all(skills.get(name) == value for name, value in listed.items() if isinstance(value, int) and name != "quality_score")
 
 
 class TransferScraper(BaseScraper):
@@ -93,6 +139,7 @@ class TransferScraper(BaseScraper):
         self._next_request_at = 0.0
         self._recent: deque[bool] = deque(maxlen=RATE_WINDOW)  # True = that request got a 429
         self._clean_streak = 0
+        self.listed: dict[str, dict[str, Any]] = {}  # what the search pages showed, by player id
 
     def _note_response(self, rate_limited: bool) -> None:
         """Slow the request spacing down after a 429 and speed it up after a clean streak."""
@@ -234,6 +281,8 @@ class TransferScraper(BaseScraper):
             logger.info("Scraping page %d...", page_num)
             soup = BeautifulSoup(self._fetch_html(current_url), "html.parser")
 
+            self.listed.update(parse_listed_players(soup))
+
             links = soup.find_all("a", href=re.compile(r"comprar_jog_lista\.asp\?jg_id="))
             page_players: list[str] = []
             for link in links:
@@ -264,15 +313,17 @@ class TransferScraper(BaseScraper):
         logger.info("Total unique players found: %d", len(unique_players))
         return unique_players
 
-    def get_player_details(self, player_id: str) -> dict[str, Any]:
+    def get_player_details(self, player_id: str, stored: dict[str, Any] | None = None) -> dict[str, Any]:
         """Scrape comprehensive data for a single player.
 
         Visits two pages per player:
         1. The negotiation page (``comprar_jog_lista.asp``) for financials.
-        2. The profile page (``ver_jogador.asp``) for skills and attributes.
+        2. The profile page (``ver_jogador.asp``) for skills and attributes. Skipped when
+           ``stored`` has the same age and skills as the search page showed.
 
         Args:
             player_id: Numeric player ID string from PManager.
+            stored: The player's ``players`` row, if there is one.
 
         Returns:
             Dictionary with keys: ``id``, ``url``, ``estimated_value``,
@@ -334,6 +385,11 @@ class TransferScraper(BaseScraper):
 
         except Exception as e:
             logger.error("Error scraping financials for %s: %s", player_id, e, exc_info=True)
+
+        listed = self.listed.get(player_id)
+        if stored and listed and profile_unchanged(stored, listed):
+            kept = {key: stored.get(key) for key in ("name", "position", "nationality", "skill_flags")}
+            return {**(stored.get("skills") or {}), **data, **kept, **listed}
 
         # --- PART 2: Skills (Profile Page) ---
         profile_url = data["url"]

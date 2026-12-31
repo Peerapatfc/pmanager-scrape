@@ -213,6 +213,21 @@ class SupabaseManager:
         logger.info("Deleted %d zero-skill players.", len(to_delete))
         return len(to_delete)
 
+    def get_stored_profiles(self, player_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Profile columns of the given players, by id. Empty on error, so every profile is read again."""
+        try:
+            rows: list[dict[str, Any]] = []
+            for i in range(0, len(player_ids), 500):
+                rows += (
+                    self.client.table("players")
+                    .select("id,name,position,age,nationality,skills,skill_flags")
+                    .in_("id", player_ids[i : i + 500]).execute().data or []
+                )
+            return {r["id"]: r for r in rows}
+        except Exception as e:
+            logger.error("Failed to fetch stored profiles: %s", e)
+            return {}
+
     def get_all_players(self) -> list[dict[str, Any]]:
         """Fetch all player records from the ``players`` table.
 
@@ -315,13 +330,13 @@ class SupabaseManager:
     # transfer_listings table
     # ------------------------------------------------------------------
 
-    def replace_transfer_listings(self, records: list[dict[str, Any]]) -> None:
-        """Full-replace the ``transfer_listings`` table with new data.
-
-        Deletes all existing rows, then inserts the provided records in batches.
+    def sync_transfer_listings(self, records: list[dict[str, Any]], listed_ids: set[str]) -> None:
+        """Upsert the scraped listings, then delete the ones that ended or left the market.
 
         Args:
             records: List of transfer listing dicts from the scraper.
+            listed_ids: Every player still on the market and within the scrape criteria,
+                including those whose page could not be read (their old row is kept).
         """
         COL_MAP = {
             "id": "id",
@@ -366,26 +381,29 @@ class SupabaseManager:
         if not rows:
             return
 
+        self._upsert_batched("transfer_listings", rows)
+        logger.info("Upserted %d rows to 'transfer_listings'", len(rows))
+
         try:
-            # Delete all existing rows for a full replace.
-            # neq("id", "0") is a filter that matches every real row since
-            # no player ID will ever be the string "0".
-            logger.info("Clearing existing transfer listings...")
-            self.client.table("transfer_listings").delete().neq("id", "0").execute()
-        except Exception as e:
-            logger.error("Failed to clear old transfer_listings: %s", e)
+            # Deadlines are stored on the game's clock.
+            now = game_now().strftime("%Y-%m-%d %H:%M:%S")
+            self.client.table("transfer_listings").delete().lt("deadline", now).execute()
 
-        batch_size = constants.DEFAULT_BATCH_SIZE
-        for i in range(0, len(rows), batch_size):
-            batch = rows[i : i + batch_size]
-            try:
-                self.client.table("transfer_listings").insert(batch).execute()
-            except Exception as e:
-                logger.error(
-                    "Failed to insert transfer_listings batch starting at row %d: %s", i, e
+            stored: list[str] = []
+            while True:
+                batch = (
+                    self.client.table("transfer_listings").select("id").order("id")
+                    .range(len(stored), len(stored) + 999).execute().data or []
                 )
-
-        logger.info("Replaced %d rows in 'transfer_listings'", len(rows))
+                stored += [r["id"] for r in batch]
+                if len(batch) < 1000:
+                    break
+            gone = [pid for pid in stored if pid not in listed_ids]
+            for i in range(0, len(gone), 500):
+                self.client.table("transfer_listings").delete().in_("id", gone[i : i + 500]).execute()
+            logger.info("Deleted ended listings and %d no longer on the market.", len(gone))
+        except Exception as e:
+            logger.error("Failed to clean up transfer_listings: %s", e)
 
     def get_all_transfer_listings(self) -> list[dict[str, Any]]:
         """Fetch all transfer listing records.
