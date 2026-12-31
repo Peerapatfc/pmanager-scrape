@@ -3,16 +3,17 @@
 Picks listings from ``transfer_listings`` whose forecast profit is at least
 ``MIN_PROFIT`` (1M, below the dashboard "good" tier) and whose deadline is
 within ``DEADLINE_MINUTES``, then opens each negotiation page and bids just above the most the best other bid can be
-(``others_best``, lowered to what past sales show when that is less) plus a 5% buffer and a random 1-5% margin, at most half the Estimated Transfer Value (``max_bid``), unless
+(``others_best``, lowered to what past sales show when that is less) plus a 5% buffer and a random 1-5% margin, at most the break-even price (``max_bid``), unless
 the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). Every other bid is at least the asking price, so the best of them is at
 most bids x average - (bids - 1) x asking (at least 50,000 each). Past sales in listing_history cap it at the
 average x the 90th percentile of sale/average for that number of bids (the wider group 2-3 or 4+ while that number has
-under 10 sales); we bid that plus 5% and a random 1-5%, never above half the Estimated Transfer
-Value and never below the asking price (an asking price above half the ETV is skipped). If other clubs
-already bid and their average (Scout) is above half the Estimated Transfer Value, the player is skipped. A player nobody
+under 10 sales), from past sales of the same kind: with a minimum price, or without one (asking 50,000 or less). We bid
+that plus 5% and a random 1-5%, never below the asking price and never above the break-even price: half the Estimated
+Transfer Value less the 20% sale fee (an asking price above it is skipped). If other clubs
+already bid and their average (Scout) is above that price, the player is skipped. A player nobody
 has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
 
 Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
@@ -61,6 +62,7 @@ MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of lis
 RATIO_PERCENTILE = 0.9  # past sales: share that went for no more than average bid x the ratio we take
 MIN_RATIO_SAMPLES = 10  # fewer sales than this in a bid group and the formula is used alone
 OVERBID_RANGE = (0.01, 0.05)  # random margin, so our offers are not a fixed pattern
+SALE_FEE = 0.20  # the game keeps this share of a sale
 BID_BUFFER = 0.05  # extra margin when others have bid: room for bids that arrive after we read the page
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
@@ -93,8 +95,9 @@ def max_etv(funds: float) -> float:
 
 
 def max_bid(etv: float) -> int:
-    """Highest bid (and highest asking price) we accept for an Estimated Transfer Value: half of it, rounded to thousands."""
-    return round(etv / 2 / 1000) * 1000
+    """Highest bid (and highest asking price) we accept: what reselling at half the Estimated Transfer Value leaves after
+    the sale fee, rounded to thousands."""
+    return round(etv / 2 * (1 - SALE_FEE) / 1000) * 1000
 
 
 def others_best(bids: int, bids_avg: float, asking: float) -> float:
@@ -102,14 +105,16 @@ def others_best(bids: int, bids_avg: float, asking: float) -> float:
     return bids * bids_avg - (bids - 1) * asking
 
 
-def bid_groups(bids: int) -> tuple[str, str]:
-    """Groups of past sales to compare with, best first: this number of bids (10+ together), then the wider group."""
-    return "10+" if bids >= 10 else str(bids), "1" if bids == 1 else "2-3" if bids <= 3 else "4+"
+def bid_groups(bids: int, asking: float | None = None) -> tuple[str, str]:
+    """Groups of past sales to compare with, best first: this number of bids (10+ together), then the wider group.
+    Listings without a minimum price sell differently, so they have groups of their own."""
+    kind = " no-min" if asking is not None and asking <= MIN_BID else ""
+    return ("10+" if bids >= 10 else str(bids)) + kind, ("1" if bids == 1 else "2-3" if bids <= 3 else "4+") + kind
 
 
-def ratio_for(ratios: dict[str, float], bids: int) -> float | None:
+def ratio_for(ratios: dict[str, float], bids: int, asking: float | None = None) -> float | None:
     """The ratio of the best group that has enough sales (``sale_ratios`` leaves the others out)."""
-    return next((ratios[key] for key in bid_groups(bids) if key in ratios), None)
+    return next((ratios[key] for key in bid_groups(bids, asking) if key in ratios), None)
 
 
 def sale_ratios(rows: list[dict]) -> dict[str, float]:
@@ -117,7 +122,7 @@ def sale_ratios(rows: list[dict]) -> dict[str, float]:
     groups: dict[str, list[float]] = {}
     for r in rows:
         if r.get("bids_count") and r.get("bids_avg") and r.get("sale_price"):
-            for key in set(bid_groups(r["bids_count"])):
+            for key in set(bid_groups(r["bids_count"], r.get("asking_price"))):
                 groups.setdefault(key, []).append(float(r["sale_price"]) / float(r["bids_avg"]))
     out = {}
     for key, values in groups.items():
@@ -136,7 +141,7 @@ def load_sale_ratios() -> dict[str, float]:
         client = SupabaseManager().client
         rows: list[dict] = []
         while True:
-            page = client.table("listing_history").select("bids_count,bids_avg,sale_price").eq(
+            page = client.table("listing_history").select("bids_count,bids_avg,sale_price,asking_price").eq(
                 "status", "sold").order("deadline").order("player_id").range(len(rows), len(rows) + 999).execute().data or []
             rows.extend(page)
             if len(page) < 1000:
@@ -189,21 +194,21 @@ def decide(
         return None, "asking price not readable"
     by_sales = ""
     ceiling = max_bid(etv)
-    if asking > ceiling:  # the bid cannot be below the asking price nor above half the ETV
-        return None, f"asking {asking:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
+    if asking > ceiling:  # the bid cannot be below the asking price nor above break-even
+        return None, f"asking {asking:,.0f} above the break-even price ({ceiling:,})"
     if bids == 0:
         # nobody has bid: open at the asking price (at least MIN_BID) plus the usual random 1-5%
         bid = int(round(max(asking, MIN_BID) * (1 + rng.uniform(*OVERBID_RANGE))))
     else:
         if bids_avg > ceiling:
-            return None, f"bids average {bids_avg:,.0f} above half the Estimated Transfer Value ({ceiling:,})"
+            return None, f"bids average {bids_avg:,.0f} above the break-even price ({ceiling:,})"
         if bids_avg <= 0:
             return None, "bids average not readable"
-        # Bid above the best the other clubs can have offered, but never above half the ETV and never below the
+        # Bid above the best the other clubs can have offered, but never above break-even and never below the
         # page's own asking price (the minimum the game accepts).
         margin = 1 + BID_BUFFER + rng.uniform(*OVERBID_RANGE)
         best = others_best(bids, bids_avg, max(asking, MIN_BID))  # nobody can bid under MIN_BID
-        ratio = ratio_for(ratios or {}, bids)
+        ratio = ratio_for(ratios or {}, bids, asking)
         if ratio and bids_avg * ratio < best:
             best, by_sales = bids_avg * ratio, f", capped by past sales x{ratio:.2f}"
         total = round(best * margin / 1000) * 1000

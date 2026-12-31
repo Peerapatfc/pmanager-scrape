@@ -26,8 +26,9 @@ def test_daytrade_range_matches_extension():
     assert ab.daytrade_range(26_396_100) == (8_447_000, 10_031_000)
 
 
-def test_max_bid_is_half_the_etv():
-    assert ab.max_bid(26_396_100) == 13_198_000
+def test_max_bid_is_half_the_etv_less_the_sale_fee():
+    # break-even: resell at half the ETV (13,198,050) and keep 80% of it
+    assert ab.max_bid(26_396_100) == 10_558_000
 
 
 def test_bids_bids_times_average_plus_margin_when_below_half_the_etv():
@@ -54,14 +55,14 @@ def test_margin_is_the_buffer_plus_a_random_one_to_five_percent():
     assert len(seen) > 5
 
 
-# ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, half the ETV 9,868,000
+# ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, highest bid 7,895,000
 ETV_MAX_7_5M = 19_736_842
 
 
-def test_bid_is_capped_at_half_the_etv():
-    # 2 bids x 5,000,000 = 10,000,000; +8% = 10,800,000 is above half the ETV -> bid 9,868,000
+def test_bid_is_capped_at_the_break_even_price():
+    # 2 bids x 5,000,000 = 10,000,000; +8% = 10,800,000 is above break-even -> bid 7,895,000
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
-    assert bid == 9_868_000
+    assert bid == 7_895_000
 
 
 def test_bids_a_little_over_even_when_under_the_range():
@@ -96,16 +97,14 @@ def test_no_bids_and_zero_asking_opens_at_minimum_bid_plus_random_margin():
     assert bid == 51_500  # 50,000 +3%
 
 
-def test_asking_up_to_half_the_etv_is_used_and_above_it_skipped():
-    # ETV 26,396,100: day-trade max is 10.03M, half the ETV is 13.198M. Others' average is never below the asking price.
+def test_asking_up_to_break_even_is_used_and_above_it_skipped():
+    # ETV 26,396,100: break-even is 10,558,000. Others' average is never below the asking price.
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 9_000_000, "asking": 9_000_000})
+    assert bid == 9_720_000  # 9M +8%
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_000_000, "asking": 10_000_000})
-    assert bid == 10_800_000  # 10M +8%
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 12_000_000, "asking": 12_000_000})
-    assert bid == 12_960_000  # above the day-trade max, within half the ETV
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_000_000, "asking": 13_000_000})
-    assert bid == 13_198_000  # 13M +8% is over half the ETV -> capped
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_300_000, "asking": 13_300_000})
-    assert bid is None and "half the Estimated Transfer Value" in why
+    assert bid == 10_558_000  # 10M +8% is over break-even -> capped
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_600_000, "asking": 10_600_000})
+    assert bid is None and "break-even" in why
 
 
 def test_funds_and_wage_roof():
@@ -239,9 +238,9 @@ def test_missing_asking_price_is_skipped():
 
 
 def test_zero_asking_price_is_a_real_price():
-    # Damien Kotchasarn on the site: asking 0 baht, 3 bids, average 19,940,400, ETV 46,782,050 -> half the ETV caps the bid
-    bid, _ = ab.decide(etv=46_782_050, **{**BASE, "funds": 263_433_900, "asking": 0, "bids": 3, "bids_avg": 19_940_400})
-    assert bid == 23_391_000
+    # asking 0 baht is readable, not "missing": 3 bids averaging 15M on ETV 46,782,050 -> capped at break-even
+    bid, _ = ab.decide(etv=46_782_050, **{**BASE, "funds": 263_433_900, "asking": 0, "bids": 3, "bids_avg": 15_000_000})
+    assert bid == 18_713_000
 
 
 class FakeNegotiationPage:
@@ -321,16 +320,33 @@ def test_sale_ratios_are_the_90th_percentile_per_bid_group():
 
 
 def test_past_sales_lower_the_estimate_of_the_best_other_bid():
-    # Ambrogio Giannini on the site: 6 bids, average 900,400, asking 0. x2.15 = 1,935,860; +8% -> 2,091,000
+    # Ambrogio Giannini on the site: 6 bids, average 900,400, asking 0. x2.15 = 1,935,860; +8% -> 2,091,000. He has no minimum price.
     args = {**BASE, "bids": 6, "bids_avg": 900_400}
-    bid, why = ab.decide(etv=11_343_550, **args, ratios={"4+": 2.15})
+    bid, why = ab.decide(etv=11_343_550, **args, ratios={"4+ no-min": 2.15})
     assert bid == 2_091_000 and "past sales" in why
 
 
 def test_past_sales_never_raise_the_bid_and_missing_group_keeps_the_formula():
     args = {**BASE, "bids": 2, "bids_avg": 1_500_000}
-    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"2-3": 3.0})[0] == 3_186_000
-    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"4+": 1.0})[0] == 3_186_000
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"2-3 no-min": 3.0})[0] == 3_186_000
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"4+ no-min": 1.0})[0] == 3_186_000
+
+
+def test_listings_with_and_without_a_minimum_price_have_their_own_ratios():
+    def rows(asking, ratio):
+        return [{**r, "asking_price": asking} for r in sales(2, *[ratio] * 10)]
+
+    ratios = ab.sale_ratios(rows(1_000_000, 1.1) + rows(0, 1.7) + rows(50_000, 1.7))
+    assert ab.ratio_for(ratios, 2, asking=1_000_000) == pytest.approx(1.1)
+    assert ab.ratio_for(ratios, 2, asking=0) == pytest.approx(1.7)
+    assert ab.ratio_for(ratios, 2, asking=50_000) == pytest.approx(1.7)
+    # no sales without a minimum: the formula alone, not the ratio of the listings that have one
+    assert ab.ratio_for(ab.sale_ratios(rows(1_000_000, 1.1)), 2, asking=0) is None
+    # decide() picks the group by the asking price on the page
+    bid, _ = ab.decide(etv=40_000_000, **{**BASE, "bids": 2, "bids_avg": 3_000_000}, ratios=ratios)
+    assert bid == 5_508_000  # 3M x 1.7 = 5.1M; +8%
+    bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 1_000_000, "bids": 2, "bids_avg": 3_000_000}, ratios=ratios)
+    assert bid == 3_564_000  # 3M x 1.1 = 3.3M; +8%
 
 
 def test_load_sale_ratios_reads_every_page(monkeypatch):
