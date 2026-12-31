@@ -45,6 +45,10 @@ class RateLimitError(RuntimeError):
     """The site kept answering HTTP 429 after every retry."""
 
 
+class LoggedOutError(RuntimeError):
+    """The site answered with its login form: the session has ended."""
+
+
 #: Waits (seconds) between retries of an HTTP 429; a ``Retry-After`` header wins, capped below.
 RATE_LIMIT_BACKOFF: tuple[float, ...] = (5.0, 15.0, 45.0)
 RATE_LIMIT_MAX_WAIT: float = 120.0
@@ -220,7 +224,8 @@ class TransferScraper(BaseScraper):
         """Return a page's HTML over the HTTP session if enabled, else via the browser.
 
         Raises:
-            RuntimeError: When the HTTP response is not a logged-in 200 page.
+            LoggedOutError: When the site answers with its login form.
+            RuntimeError: When the HTTP response is not a 200 page.
         """
         if self.http is not None:
             for attempt in range(len(RATE_LIMIT_BACKOFF) + 1):
@@ -240,8 +245,10 @@ class TransferScraper(BaseScraper):
                     attempt + 1, wait, self.min_interval, url,
                 )
                 time.sleep(wait)
-            if resp.status_code != 200 or 'id="utilizador"' in resp.text:
-                raise RuntimeError(f"HTTP {resp.status_code} (or logged out) for {url}")
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code} for {url}")
+            if 'id="utilizador"' in resp.text:
+                raise LoggedOutError(f"Logged out at {url}")
             return resp.text
         self.page.goto(url, wait_until="domcontentloaded")
         try:

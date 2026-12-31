@@ -27,12 +27,27 @@ from src import constants
 from src.config import config
 from src.core.logger import logger
 from src.core.utils import clean_currency, parse_deadline
-from src.scrapers.transfer import RateLimitError, TransferScraper, meets_scrape_criteria, profile_unchanged
+from src.scrapers.transfer import (
+    LoggedOutError,
+    RateLimitError,
+    TransferScraper,
+    meets_scrape_criteria,
+    profile_unchanged,
+)
 from src.services.supabase_client import SupabaseManager
 
 
 #: Consecutive rate-limited players (after retries) that abort the run.
 RATE_LIMIT_ABORT_STREAK = 5
+
+#: New logins allowed per run after the site ends the session.
+MAX_RELOGINS = 3
+
+
+def log_in(scraper: TransferScraper) -> None:
+    """Log in with the browser; pages are then fetched over HTTP with its cookies."""
+    scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
+    scraper.enable_http()
 
 
 def main() -> None:
@@ -48,9 +63,7 @@ def main() -> None:
     rate_limited = False
 
     try:
-        scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
-
-        scraper.enable_http()  # login done in the browser; pages are then fetched over HTTP
+        log_in(scraper)
         logger.info("Starting 'All Players' Scrape...")
         # Only players with quality above Good OR potential above Passable (two searches, merged).
         player_ids = []
@@ -69,6 +82,8 @@ def main() -> None:
         lock = threading.Lock()
         abort = threading.Event()
         streak = 0
+        logged_out = threading.Event()
+        unread: list[str] = []  # players left when the session ended
 
         def process(pid: str) -> dict | None:
             nonlocal streak
@@ -77,11 +92,19 @@ def main() -> None:
             if scraper.is_blocked():
                 abort.set()
                 return None
+            if logged_out.is_set():
+                unread.append(pid)
+                return None
             logger.info("Get details: %s", pid)
             try:
                 details = scraper.get_player_details(pid, stored.get(pid))
                 with lock:
                     streak = 0
+            except LoggedOutError as e:
+                logger.warning("%s", e)
+                logged_out.set()
+                unread.append(pid)
+                return None
             except RateLimitError as e:
                 logger.error("Failed to get details for player %s: %s", pid, e)
                 with lock:
@@ -138,10 +161,21 @@ def main() -> None:
         # PM_WORKERS=1 is the sequential fallback if the site starts refusing requests.
         # Requests are also spaced PM_REQUEST_DELAY seconds apart in total (see TransferScraper).
         workers = int(os.getenv("PM_WORKERS", "2"))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for details in pool.map(process, player_ids):
-                if details:
-                    all_results.append(details)
+        pending = player_ids
+        for logins_left in range(MAX_RELOGINS, -1, -1):
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                all_results.extend(details for details in pool.map(process, pending) if details)
+            if not unread or abort.is_set():
+                break
+            if not logins_left:
+                logger.error("Still logged out after %d new logins: %d players not read.", MAX_RELOGINS, len(unread))
+                break
+            # Here, not in process(): the browser only works from the main thread.
+            logger.warning("Session ended with %d players left; logging in again.", len(unread))
+            log_in(scraper)
+            pending = unread.copy()
+            unread.clear()
+            logged_out.clear()
 
         if abort.is_set():
             logger.error(

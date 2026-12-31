@@ -3,8 +3,11 @@
 from datetime import timedelta
 from unittest.mock import MagicMock
 
+import pytest
+
 import main_all_transfer
 from src.core.utils import game_now
+from src.scrapers.transfer import LoggedOutError, TransferScraper
 from src.services.supabase_client import SupabaseManager
 
 
@@ -78,22 +81,26 @@ def details(pid, tier="World Class"):
     }
 
 
-def run_main(monkeypatch, tmp_path, db, pages):
-    """Run main() with ``pages`` as id -> details, or an exception for a page that fails."""
+def run_main(monkeypatch, tmp_path, db, pages, read=None):
+    """Run main() with ``pages`` as id -> details, or an exception for a page that fails.
+
+    ``read`` replaces the lookup in ``pages``. Returns the scraper mock.
+    """
     scraper = MagicMock()
     scraper.criteria_search_urls.return_value = ["url"]
     scraper.search_transfer_list.return_value = list(pages)
     scraper.is_blocked.return_value = False
     scraper.listed = {}
     db.get_stored_profiles = MagicMock(return_value={})
-    scraper.get_player_details.side_effect = lambda pid, _stored: (
+    scraper.get_player_details.side_effect = read or (lambda pid, _stored: (
         (_ for _ in ()).throw(pages[pid]) if isinstance(pages[pid], Exception) else pages[pid]
-    )
+    ))
     monkeypatch.setattr(main_all_transfer, "TransferScraper", lambda **_: scraper)
     monkeypatch.setattr(main_all_transfer, "SupabaseManager", lambda: db)
     monkeypatch.setattr(main_all_transfer, "config", MagicMock())
     monkeypatch.chdir(tmp_path)  # the CSV backup goes to the working directory
     main_all_transfer.main()
+    return scraper
 
 
 def test_bids_count_reaches_players_table(monkeypatch, tmp_path):
@@ -143,3 +150,49 @@ def test_cleanup_reads_past_the_first_1000_rows():
     table = FakeTable([listing(i) for i in ids])
     manager(table).sync_transfer_listings([listing(ids[0])], set(ids[:1200]))
     assert set(table.rows) == set(ids[:1200])
+
+
+def saved_ids(monkeypatch, tmp_path, ids, read):
+    db = manager(None)
+    db.sync_transfer_listings = MagicMock()
+    db.upsert_players = MagicMock()
+    scraper = run_main(monkeypatch, tmp_path, db, dict.fromkeys(ids), read)
+    return scraper, sorted(r["id"] for r in db.upsert_players.call_args[0][0])
+
+
+def test_logged_out_mid_run_logs_in_again_and_reads_the_rest(monkeypatch, tmp_path):
+    ids = [str(i) for i in range(1, 51)]
+    reads, session = [], {"alive": True}
+
+    def read(pid, _stored):
+        reads.append(pid)
+        if len(reads) == 10:
+            session["alive"] = False  # the site drops the session; only a new login helps
+        if not session["alive"]:
+            raise LoggedOutError("logged out")
+        return details(pid)
+
+    monkeypatch.setattr(main_all_transfer, "log_in", lambda _s: session.update(alive=True))
+    _, saved = saved_ids(monkeypatch, tmp_path, ids, read)
+    assert saved == sorted(ids)
+    assert len(reads) <= len(ids) + 2  # at most one lost read per worker: no hammering with a dead session
+
+
+def test_gives_up_after_the_last_login_and_saves_what_it_has(monkeypatch, tmp_path):
+    def read(pid, _stored):
+        if pid == "1":
+            return details(pid)
+        raise LoggedOutError("logged out")
+
+    scraper, saved = saved_ids(monkeypatch, tmp_path, ["1", "2", "3"], read)
+    assert saved == ["1"]
+    assert scraper.login.call_count == scraper.enable_http.call_count == 1 + main_all_transfer.MAX_RELOGINS
+
+
+def test_login_page_raises_logged_out_error():
+    scraper = TransferScraper()
+    scraper.min_interval = 0
+    scraper.http = MagicMock()
+    scraper.http.get.return_value = MagicMock(status_code=200, text='<input id="utilizador">')
+    with pytest.raises(LoggedOutError):
+        scraper._fetch_html("https://x")
