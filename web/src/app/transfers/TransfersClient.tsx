@@ -15,7 +15,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { PAGE_SIZE, DEBOUNCE_MS, POSITIONS } from "@/lib/constants";
-import { formatValue, roiColor, formatDeadline, deadlineDate, splitQuality } from "@/lib/utils";
+import { formatValue, roiColor, formatDeadline, deadlineDate, gameTime, splitQuality } from "@/lib/utils";
 import type { Transfer } from "@/types";
 
 export default function TransfersClient() {
@@ -66,7 +66,7 @@ export default function TransfersClient() {
         if (filterPlusOnly) {
           query = query.gt("forecast_profit", 0);
         }
-        query = query.not("deadline", "is", null).neq("deadline", "");
+        query = query.gte("deadline", gameTime(new Date())); // also drops empty deadlines
 
         query = query.order(sortField, { ascending: sortOrder === "asc", nullsFirst: false });
         if (sortField !== "id") {

@@ -5,14 +5,14 @@
  * server and client components.
  */
 
-import { toZonedTime, fromZonedTime, format } from "date-fns-tz";
+import { toZonedTime, fromZonedTime, format, formatInTimeZone } from "date-fns-tz";
 
 import {
   MARGIN_HIGH_THRESHOLD,
   MARGIN_MED_THRESHOLD,
   ROI_HIGH_THRESHOLD,
   ROI_MED_THRESHOLD,
-} from "@/lib/constants";
+} from "./constants"; // relative: vitest has no "@" alias
 
 const BKK = "Asia/Bangkok"; // display timezone UTC+7
 
@@ -31,6 +31,11 @@ export function deadlineDate(value: string): Date | null {
   const iso = value.replace(" ", "T");
   const date = /Z$|[+-]\d{2}:\d{2}$/.test(iso) ? new Date(iso) : fromZonedTime(iso, GAME_TZ);
   return isNaN(date.getTime()) ? null : date;
+}
+
+/** Write an instant as game time in the format deadlines are stored in, so the two compare as text. */
+export function gameTime(date: Date): string {
+  return formatInTimeZone(date, GAME_TZ, "yyyy-MM-dd HH:mm:ss");
 }
 
 /**
