@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { gameTime } from "@/lib/utils";
 import { Users, ArrowRightLeft, TrendingUp, Bot, Swords, Shield } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -54,7 +55,8 @@ async function getStats(): Promise<Stats> {
   const [{ count: playersCount }, { count: transfersCount }, { count: botCount }, { count: opponentCount }, { count: squadCount }] =
     await Promise.all([
       supabase.from("players").select("*", { count: "exact", head: true }),
-      supabase.from("transfer_listings").select("*", { count: "exact", head: true }),
+      // only listings still open, as on the Transfers page
+      supabase.from("transfer_listings").select("*", { count: "exact", head: true }).gte("deadline", gameTime(new Date())),
       supabase.from("bot_opportunities").select("*", { count: "exact", head: true }),
       supabase.from("opponent_scout_results").select("*", { count: "exact", head: true }),
       supabase.from("my_squad").select("*", { count: "exact", head: true }),
