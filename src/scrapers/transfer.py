@@ -21,6 +21,7 @@ from src.core.utils import (
     clean_currency,
     parse_quality,
     parse_skill_flags,
+    read_bids_avg,
     read_player_name,
     read_stat,
 )
@@ -369,7 +370,7 @@ class TransferScraper(BaseScraper):
                         data["deadline"] = deadline_td.get_text(strip=True, separator=" ")
 
             bids_stat = read_stat(soup_neg, "Bids")
-            bids_avg_stat = read_stat(soup_neg, "Bids Average (Scout)")
+            bids_avg_stat = read_bids_avg(soup_neg)
             if bids_stat is not None:
                 data["bids_count"] = bids_stat
             if bids_avg_stat is not None:
@@ -558,7 +559,7 @@ class TransferScraper(BaseScraper):
             bids_stat = read_stat(soup, "Bids")
             if bids_stat is not None and bids_stat.isdigit():
                 data["bids_count"] = int(bids_stat)
-            bavg_stat = read_stat(soup, "Bids Average (Scout)")
+            bavg_stat = read_bids_avg(soup)
             if bavg_stat is not None:
                 data["bids_avg"] = bavg_stat
             bids = None if bids_stat is not None else soup.find(string="Bids")

@@ -135,6 +135,12 @@ def read_stat(soup: Any, label: str) -> str | None:
     return None
 
 
+def read_bids_avg(soup: Any) -> str | None:
+    """Read the average of the other clubs' bids; the site has renamed its label once."""
+    labels = ("Average of the other clubs' bids (Scout)", "Bids Average (Scout)")
+    return next((v for v in (read_stat(soup, label) for label in labels) if v is not None), None)
+
+
 def read_player_name(soup: Any) -> str | None:
     """Read the player's name from a ``ver_jogador.asp`` profile page.
 

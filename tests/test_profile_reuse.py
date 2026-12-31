@@ -1,5 +1,7 @@
 """Profile pages are skipped for players whose age and skills have not changed."""
 
+from unittest.mock import MagicMock
+
 import pytest
 from bs4 import BeautifulSoup
 
@@ -75,3 +77,17 @@ def test_changed_or_unknown_player_opens_the_profile_page(stored):
 
 def test_search_row_without_quality_opens_the_profile_page():
     assert fetch(STORED, ROW.replace("pm-qv", "other"))[1] == ["comprar_jog_lista", "ver_jogador"]
+
+
+@pytest.mark.parametrize("label", ["Average of the other clubs' bids (Scout)", "Bids Average (Scout)"])
+def test_average_bid_is_read_under_either_label(label):
+    price_page = (
+        f'<div class="cj-stat"><span>Bids</span><b>2</b></div><div class="cj-stat"><span>{label}</span><b>34.982.100 baht</b></div>'
+    )
+    scraper = TransferScraper(base_url="https://x")
+    scraper._fetch_html = lambda url, selector="body": price_page if "comprar" in url else "<html></html>"
+    scraper.page = MagicMock()
+    scraper.page.content.return_value = price_page
+
+    assert scraper.get_player_details("1")["bids_avg"] == "34.982.100 baht"
+    assert scraper.get_bid_info("1")["bids_avg"] == "34.982.100 baht"
