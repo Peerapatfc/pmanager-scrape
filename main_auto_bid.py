@@ -278,7 +278,7 @@ def recent_sales(text: str, today: date, days: int = 365) -> list[int] | None:
 def candidates(now: datetime) -> list[dict]:
     """Listings worth a look: profit >= MIN_PROFIT and deadline within the window."""
     rows = SupabaseManager().client.table("transfer_listings").select(
-        "id,name,age,potential,forecast_profit,deadline,url"
+        "id,name,position,age,quality,potential,forecast_profit,deadline,url"
     ).gte("forecast_profit", MIN_PROFIT).execute().data or []
     out = []
     for r in rows:
@@ -359,6 +359,55 @@ def notify_bids(lines: list[str]) -> None:
         logger.warning("Telegram message not sent (%s).", type(exc).__name__)
 
 
+def _listing_fields(row: dict, now: datetime) -> dict:
+    """The columns that come from the ``transfer_listings`` row."""
+    return {
+        "player_id": str(row["id"]),
+        "deadline": row["dl"].isoformat(),
+        **{key: row.get(key) for key in ("name", "position", "age", "quality", "potential")},
+        "captured_at": now.isoformat(),
+    }
+
+
+def snapshot_record(row: dict, soup: BeautifulSoup, now: datetime) -> dict | None:
+    """Row to upsert from a negotiation page, or ``None`` when it shows no Estimated Transfer Value.
+
+    A figure missing from the page is left out, so it cannot overwrite an earlier snapshot.
+    """
+    etv = read_stat(soup, "Estimated Transfer Value")
+    if etv is None:
+        return None
+    record = {**_listing_fields(row, now), "estimated_value": int(clean_currency(etv))}
+    for key, labels in (
+        ("asking_price", ("Asking Price for Bid",)),
+        ("bids_count", ("Bids",)),
+        ("bids_avg", ("Bids Average (Scout)", "Average of the other clubs' bids (Scout)")),
+    ):
+        value = next((v for v in (read_stat(soup, lb) for lb in labels) if v is not None), None)
+        if value is not None:
+            record[key] = int(clean_currency(value))
+    return record
+
+
+def save_bid_snapshots(records: list[dict]) -> None:
+    """Keep the figures read just before each bid in ``listing_history``.
+
+    Once we have bid, the negotiation page no longer opens, so the history job cannot read them. Never raises.
+    """
+    if not records:
+        return
+    try:
+        table = SupabaseManager().client.table("listing_history")
+    except Exception as exc:
+        logger.warning("Bid figures not saved: %s", exc)
+        return
+    for record in records:
+        try:
+            table.upsert(record, on_conflict="player_id,deadline").execute()
+        except Exception as exc:
+            logger.warning("%s: bid figures not saved: %s", record.get("name"), exc)
+
+
 def write_check_output(found: bool) -> None:
     """Write ``found=true|false`` for the workflow's later steps (``$GITHUB_OUTPUT``; nothing outside Actions)."""
     path = os.getenv("GITHUB_OUTPUT")
@@ -396,6 +445,7 @@ def main(check: bool = False) -> None:
     scraper.start(headless=True)
     committed, placed = 0.0, 0
     told: list[str] = []
+    figures: list[dict] = []
     try:
         scraper.login(config.PM_USERNAME, config.PM_PASSWORD)
         page = scraper.page
@@ -408,6 +458,7 @@ def main(check: bool = False) -> None:
                 if loaded is None:
                     continue
                 text, soup = loaded
+                read_at = datetime.now(timezone.utc)
                 left = hours_left(text)
                 if left is not None and left * 60 > DEADLINE_MINUTES:
                     logger.info("%s: skip, %.1f h left on the page.", name, left)
@@ -459,10 +510,14 @@ def main(check: bool = False) -> None:
                             f"{c['dl'].astimezone(OWNER_TZ):%H:%M}")
                 logger.info("%s: BID PLACED, %s. Page now: %s | %s", name, why, page.url,
                             page.inner_text("body")[:200].replace("\n", " "))
+                record = snapshot_record(c, soup, read_at)
+                if record:
+                    figures.append(record)
             except Exception as e:  # one bad page must not stop the rest
                 logger.error("%s: failed: %s", name, e)
     finally:
         scraper.stop()
+        save_bid_snapshots(figures)
         notify_bids(told)  # here too, so bids already placed are reported when the run fails later
     logger.info("Done: %d bid(s) placed, %s committed.", placed, f"{committed:,.0f}")
 

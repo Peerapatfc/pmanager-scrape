@@ -392,8 +392,8 @@ def test_notify_sends_one_message_and_keeps_the_token_out_of_the_log(monkeypatch
 
 
 @pytest.mark.parametrize("live, expected", [("true", 1), ("false", 0)])
-def test_main_notifies_only_about_bids_it_placed(monkeypatch, live, expected):
-    told = []
+def test_main_reports_and_saves_only_the_bids_it_placed(monkeypatch, live, expected):
+    told, saved = [], []
     deadline = datetime(2099, 1, 1, 19, 41, tzinfo=timezone.utc)
     monkeypatch.setenv("AUTO_BID_LIVE", live)
     monkeypatch.setattr(ab.config, "validate", lambda: None)
@@ -404,10 +404,29 @@ def test_main_notifies_only_about_bids_it_placed(monkeypatch, live, expected):
     monkeypatch.setattr(ab, "BaseScraper", lambda **kw: MagicMock(page=page))
     monkeypatch.setattr(ab.time, "sleep", lambda s: None)
     monkeypatch.setattr(ab, "load_negotiation", lambda p, url, name: ("", None))
-    monkeypatch.setattr(ab, "read_stat", lambda soup, label: {"Bids": "6", "Bids Average (Scout)": "900,400"}.get(label))
+    monkeypatch.setattr(ab, "read_stat", lambda soup, label: {"Estimated Transfer Value": "11,343,550", "Bids": "6", "Bids Average (Scout)": "900,400"}.get(label))
     monkeypatch.setattr(ab, "decide", lambda **kw: (2_085_000, "bid 2,085,000"))
     monkeypatch.setattr(ab, "recent_sales", lambda text, today: [1] * ab.MIN_SALES_365)
     monkeypatch.setattr(ab, "place_bid", lambda p, bid: None)
     monkeypatch.setattr(ab, "notify_bids", told.extend)
+    monkeypatch.setattr(ab, "save_bid_snapshots", saved.extend)
     ab.main()
     assert told == ["Giannini 2,085,000 (6 บิด เฉลี่ย 900,400) หมดเวลา 02:41"][:expected]
+    assert len(saved) == expected
+    for record in saved:
+        assert (record["player_id"], record["deadline"]) == ("1", deadline.isoformat())
+        assert (record["estimated_value"], record["bids_count"], record["bids_avg"]) == (11_343_550, 6, 900_400)
+
+
+def test_save_bid_snapshots_upserts_each_row_and_never_raises(monkeypatch, caplog):
+    db = MagicMock()
+    upsert = db.return_value.client.table.return_value.upsert
+    monkeypatch.setattr(ab, "SupabaseManager", db)
+    ab.save_bid_snapshots([])
+    assert not db.called
+    upsert.return_value.execute.side_effect = [RuntimeError("down"), None]
+    ab.save_bid_snapshots([{"player_id": "1", "name": "A"}, {"player_id": "2", "name": "B"}])
+    db.return_value.client.table.assert_called_with("listing_history")
+    assert [c.args[0]["player_id"] for c in upsert.call_args_list] == ["1", "2"]
+    assert upsert.call_args.kwargs == {"on_conflict": "player_id,deadline"}
+    assert "A: bid figures not saved" in caplog.text

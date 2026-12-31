@@ -15,14 +15,16 @@ from main_auto_bid import (
     BASE_URL,
     GAME_TZ,
     PAGE_DELAY,
+    _listing_fields,
     load_negotiation,
     parse_db_deadline,
+    snapshot_record,
     write_check_output,
 )
 from src.config import config
 from src.constants import FINAL_PRICE_GRACE_HOURS
 from src.core.logger import logger
-from src.core.utils import clean_currency, read_stat
+from src.core.utils import clean_currency
 from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
@@ -50,42 +52,12 @@ def due_snapshots(rows: list[dict], now: datetime, minutes: int = SNAPSHOT_MINUT
     return sorted(out[:SNAPSHOTS_PER_RUN], key=lambda r: r["dl"])
 
 
-def _listing_fields(row: dict, now: datetime) -> dict:
-    """The columns that come from the ``transfer_listings`` row."""
-    return {
-        "player_id": str(row["id"]),
-        "deadline": row["dl"].isoformat(),
-        **{key: row.get(key) for key in ("name", "position", "age", "quality", "potential")},
-        "captured_at": now.isoformat(),
-    }
-
-
 def market_record(row: dict, now: datetime) -> dict:
     """Row for a listing we already bid on: its negotiation page redirects, so the market figures are used."""
     record = _listing_fields(row, now)
     for key in ("estimated_value", "asking_price"):
         if row.get(key) is not None:
             record[key] = int(row[key])
-    return record
-
-
-def snapshot_record(row: dict, soup: BeautifulSoup, now: datetime) -> dict | None:
-    """Row to upsert from a negotiation page, or ``None`` when it shows no Estimated Transfer Value.
-
-    A figure missing from the page is left out, so it cannot overwrite an earlier snapshot.
-    """
-    etv = read_stat(soup, "Estimated Transfer Value")
-    if etv is None:
-        return None
-    record = {**_listing_fields(row, now), "estimated_value": int(clean_currency(etv))}
-    for key, labels in (
-        ("asking_price", ("Asking Price for Bid",)),
-        ("bids_count", ("Bids",)),
-        ("bids_avg", ("Bids Average (Scout)", "Average of the other clubs' bids (Scout)")),
-    ):
-        value = next((v for v in (read_stat(soup, lb) for lb in labels) if v is not None), None)
-        if value is not None:
-            record[key] = int(clean_currency(value))
     return record
 
 
