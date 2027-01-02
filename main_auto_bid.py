@@ -1,22 +1,22 @@
-"""Auto-bid on high-profit transfer listings that are about to end.
+"""Auto-bid on transfer listings that are about to end.
 
-Picks listings from ``transfer_listings`` whose forecast profit is at least
-``MIN_PROFIT`` (1M, below the dashboard "good" tier) and whose deadline is
-within ``DEADLINE_MINUTES``, then opens each negotiation page and bids just above the most the best other bid can be
-(``others_best``, lowered to what past sales show when that is less) plus a 5% buffer and a random 1-5% margin, at most the break-even price (``max_bid``), unless
-the page's own figures say it is not worth it.
+Picks listings from ``transfer_listings`` with an Estimated Transfer Value above ``ETV_MIN``, whose asking price leaves
+at least ``MIN_ROOM`` (1M) under the highest bid (``max_bid``) and whose deadline falls to this run (``deadline_window``). It waits until
+``LEAD_MINUTES`` before each deadline, logs in again, opens the negotiation page and bids just above the most the best other bid can be
+(``others_best``, lowered to what past sales show when that is less), with no margin on top, at most
+``max_bid``, unless the page's own figures say it is not worth it.
 
 Day-trade range (same rule as the extension's player.js): half of the Estimated Transfer
 Value, less 20%, then less 20% (low) or 5% (high). Every other bid is at least the asking price, so the best of them is at
 most bids x average - (bids - 1) x asking (at least 50,000 each). Past sales in listing_history cap it at the
 average x the 90th percentile of sale/average for that number of bids (the wider group 2-3 or 4+ while that number has
 under 10 sales), from past sales of the same kind: with a minimum price, or without one (asking 50,000 or less). We bid
-that plus 5% and a random 1-5%, never below the asking price and never above the break-even price: half the Estimated
-Transfer Value less the 20% sale fee (an asking price above it is skipped). If other clubs
-already bid and their average (Scout) is above that price, the player is skipped. A player nobody
-has bid on yet gets an opening bid of the asking price (at least 50,000) plus a random 1-5%.
+exactly that, never below the asking price and never above 55% of the Estimated Transfer Value
+(``max_bid``; an asking price above it is skipped). If other clubs already bid and their average (Scout) is above that
+price, the player is skipped. A player nobody has bid on yet gets an opening bid of the asking price (at least 50,000)
+plus a random 1-5%.
 
-Players with fewer than 5 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. Skipped when the bid is above 40M or above the available funds. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
+Players with fewer than 3 transfers in the last 365 days (Transfer Compare page) are skipped. Players under 20 with potential below Good (or unknown) are skipped. There is no upper limit on the Estimated Transfer Value or the bid beyond the available funds and the wage roof. Safety: dry-run unless ``AUTO_BID_LIVE=true``. Funds and wage roof are checked on the page,
 spending is tracked across the run, so the number of bids per run is limited only by the funds left.
 
 Usage::
@@ -43,17 +43,19 @@ from src.core.utils import clean_currency, read_stat
 from src.scrapers.base import BaseScraper
 from src.services.supabase_client import SupabaseManager
 
-MIN_PROFIT = 1_000_000  # candidate floor (lower than the dashboard "good" tier of 3M)
-DEADLINE_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 30)  # the env var is for manual test runs only (see auto_bid.yml)
+MIN_ROOM = 1_000_000  # candidate floor: the highest bid (max_bid) less the asking price
+LEAD_MINUTES = 5  # bid this long before the deadline
+SLOT_MINUTES = 15  # how often a run is started: must match the auto_bid cron in the dispatcher worker
+START_LATE_MINUTES = 5  # a run may start this late and still wake for its first listing on time
+TEST_MINUTES = int(os.getenv("AUTO_BID_DEADLINE_MINUTES") or 0)  # manual test runs only: look this far ahead, no waiting
+MAX_LEFT_MINUTES = max(30, TEST_MINUTES)  # the page showing more time left than this means the stored deadline is stale
 # Quality / potential scale, lowest first (extension/rating.js)
 QUALITY = ["Terrible", "Very Bad", "Bad", "Low", "Passable", "Good", "Very Good", "Excellent", "Formidable", "World Class"]
 YOUNG_AGE = 20  # under this age, potential must be at least MIN_YOUNG_POTENTIAL
 MIN_YOUNG_POTENTIAL = "Good"
-MIN_SALES_365 = 5  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
-MAX_BID_CAP = 40_000_000  # skip when our bid (others_best plus buffer and margin, at most half the ETV) is above this
-ETV_MIN = 11_000_000  # skip players whose Estimated Transfer Value is not above this
-ETV_MAX_FLOOR = 40_000_000  # highest Estimated Transfer Value we go for while money is short ...
-ETV_FUNDS_DIVISOR = 4  # ... once funds / 4 is higher than the floor (funds above 160M), the limit is funds / 4
+MIN_SALES_365 = 3  # transfers of the player himself in the last 365 days (comparar_transf.asp), else his ETV is stale
+ETV_MIN = 10_000_000  # skip players whose Estimated Transfer Value is not above this
+MAX_BID_ETV_SHARE = 0.55  # highest bid (and highest asking price) we accept, as a share of the Estimated Transfer Value
 DAYTRADE_BASE_CUT = 0.20  # extension/player.js
 DAYTRADE_CUT = (0.20, 0.05)
 PAGE_DELAY = 1.0  # seconds between candidates: pages opened back to back came back without their figures
@@ -61,9 +63,7 @@ PAGE_RETRY_WAIT = 5.0  # seconds before the one reload of a negotiation page tha
 MIN_BID = 50_000  # lowest bid the game accepts (seen as the asking price of listings nobody has bid on)
 RATIO_PERCENTILE = 0.9  # past sales: share that went for no more than average bid x the ratio we take
 MIN_RATIO_SAMPLES = 10  # fewer sales than this in a bid group and the formula is used alone
-OVERBID_RANGE = (0.01, 0.05)  # random margin, so our offers are not a fixed pattern
-SALE_FEE = 0.20  # the game keeps this share of a sale
-BID_BUFFER = 0.05  # extra margin when others have bid: room for bids that arrive after we read the page
+OVERBID_RANGE = (0.01, 0.05)  # random margin on an opening bid, so our offers are not a fixed pattern
 GAME_TZ = ZoneInfo("Europe/Lisbon")  # same as web/src/lib/utils.ts
 BASE_URL = "https://www.pmanager.org"
 OWNER_TZ = ZoneInfo("Asia/Bangkok")  # times in the Telegram message
@@ -89,15 +89,10 @@ def parse_db_deadline(value: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def max_etv(funds: float) -> float:
-    """Highest Estimated Transfer Value worth chasing for the money we have: 40M, or funds / 4 when that is more."""
-    return max(ETV_MAX_FLOOR, funds / ETV_FUNDS_DIVISOR)
-
-
 def max_bid(etv: float) -> int:
-    """Highest bid (and highest asking price) we accept: what reselling at half the Estimated Transfer Value leaves after
-    the sale fee, rounded to thousands."""
-    return round(etv / 2 * (1 - SALE_FEE) / 1000) * 1000
+    """Highest bid (and highest asking price) we accept: ``MAX_BID_ETV_SHARE`` of the Estimated Transfer Value,
+    rounded to thousands."""
+    return round(etv * MAX_BID_ETV_SHARE / 1000) * 1000
 
 
 def others_best(bids: int, bids_avg: float, asking: float) -> float:
@@ -186,35 +181,29 @@ def decide(
         return None, "no Estimated Transfer Value"
     if etv <= ETV_MIN:
         return None, f"Estimated Transfer Value {etv:,.0f} not above {ETV_MIN:,}"
-    etv_limit = max_etv(funds - committed)
-    if etv > etv_limit:
-        return None, f"Estimated Transfer Value {etv:,.0f} above the {etv_limit:,.0f} limit for the funds"
     low, high = daytrade_range(etv)
     if asking is None:  # label missing on the page; a listed "0 baht" is a real asking price (seller set no minimum)
         return None, "asking price not readable"
     by_sales = ""
     ceiling = max_bid(etv)
-    if asking > ceiling:  # the bid cannot be below the asking price nor above break-even
-        return None, f"asking {asking:,.0f} above the break-even price ({ceiling:,})"
+    if asking > ceiling:  # the bid cannot be below the asking price nor above the ceiling
+        return None, f"asking {asking:,.0f} above the highest bid ({ceiling:,})"
     if bids == 0:
         # nobody has bid: open at the asking price (at least MIN_BID) plus the usual random 1-5%
         bid = int(round(max(asking, MIN_BID) * (1 + rng.uniform(*OVERBID_RANGE))))
     else:
         if bids_avg > ceiling:
-            return None, f"bids average {bids_avg:,.0f} above the break-even price ({ceiling:,})"
+            return None, f"bids average {bids_avg:,.0f} above the highest bid ({ceiling:,})"
         if bids_avg <= 0:
             return None, "bids average not readable"
-        # Bid above the best the other clubs can have offered, but never above break-even and never below the
+        # Bid above the best the other clubs can have offered, but never above the ceiling and never below the
         # page's own asking price (the minimum the game accepts).
-        margin = 1 + BID_BUFFER + rng.uniform(*OVERBID_RANGE)
         best = others_best(bids, bids_avg, max(asking, MIN_BID))  # nobody can bid under MIN_BID
         ratio = ratio_for(ratios or {}, bids, asking)
         if ratio and bids_avg * ratio < best:
             best, by_sales = bids_avg * ratio, f", capped by past sales x{ratio:.2f}"
-        total = round(best * margin / 1000) * 1000
+        total = round(best / 1000) * 1000
         bid = int(max(min(total, ceiling), asking))
-    if bid > MAX_BID_CAP:
-        return None, f"bid {bid:,} above the {MAX_BID_CAP:,} cap"
     if bid + committed > funds:
         return None, f"not enough funds ({funds - committed:,.0f} left, bid {bid:,})"
     if wage_roof and wages_sum + min_wage > wage_roof:
@@ -280,23 +269,51 @@ def recent_sales(text: str, today: date, days: int = 365) -> list[int] | None:
     return out
 
 
+def deadline_window(now: datetime) -> tuple[datetime, datetime]:
+    """Deadlines ``(after, until]`` this run bids on. Runs start every ``SLOT_MINUTES`` and overlap while they wait, so
+    each takes its own slice of time and no listing is bid on twice; the slice starts late enough to wake on time."""
+    if TEST_MINUTES:
+        return now, now + timedelta(minutes=TEST_MINUTES)
+    slot = now.replace(minute=now.minute - now.minute % SLOT_MINUTES, second=0, microsecond=0)
+    after = slot + timedelta(minutes=START_LATE_MINUTES + LEAD_MINUTES)
+    return after, after + timedelta(minutes=SLOT_MINUTES)
+
+
+def seconds_until_bid(deadline: datetime, now: datetime) -> float:
+    """How long to wait before bidding: until ``LEAD_MINUTES`` before the deadline (a test run never waits)."""
+    if TEST_MINUTES:
+        return 0
+    return max(0.0, (deadline - timedelta(minutes=LEAD_MINUTES) - now).total_seconds())
+
+
 def candidates(now: datetime) -> list[dict]:
-    """Listings worth a look: profit >= MIN_PROFIT and deadline within the window."""
-    rows = SupabaseManager().client.table("transfer_listings").select(
-        "id,name,position,age,quality,potential,forecast_profit,deadline,url"
-    ).gte("forecast_profit", MIN_PROFIT).execute().data or []
+    """Listings worth a look: ETV above ``ETV_MIN``, ``MIN_ROOM`` under the highest bid and a deadline in ``deadline_window``,
+    earliest deadline first, most room first among equals."""
+    after, until = deadline_window(now)
+    client = SupabaseManager().client
+    rows: list[dict] = []
+    while True:
+        page = client.table("transfer_listings").select(
+            "id,name,position,age,quality,potential,estimated_value,asking_price,deadline,url"
+        ).gt("estimated_value", ETV_MIN).order("id").range(len(rows), len(rows) + 999).execute().data or []
+        rows.extend(page)
+        if len(page) < 1000:
+            break
     out = []
     for r in rows:
+        room = max_bid(float(r["estimated_value"])) - float(r.get("asking_price") or 0)
+        if room < MIN_ROOM:
+            continue
         # Deadline first, so the skip log below names only listings that end within the window.
         dl = parse_db_deadline(r.get("deadline"))
-        if not (dl and now < dl <= now + timedelta(minutes=DEADLINE_MINUTES)):
+        if not (dl and after < dl <= until):
             continue
         if skip_young_low_potential(r.get("age"), r.get("potential")):
             logger.info("%s: skip, age %s with potential %s (under %d needs %s+).",
                         r.get("name"), r.get("age"), r.get("potential"), YOUNG_AGE, MIN_YOUNG_POTENTIAL)
             continue
-        out.append({**r, "dl": dl})
-    return sorted(out, key=lambda r: -float(r["forecast_profit"]))
+        out.append({**r, "dl": dl, "room": room})
+    return sorted(out, key=lambda r: (r["dl"], -r["room"]))
 
 
 def place_bid(page, amount: int) -> None:
@@ -435,8 +452,8 @@ def main(check: bool = False) -> None:
     mode = "LIVE" if live else "DRY-RUN"
     if check:
         mode = "CHECK"
-    logger.info("%s mode: %d candidate(s) with profit >= %s ending within %d min.",
-                mode, len(todo), f"{MIN_PROFIT:,}", DEADLINE_MINUTES)
+    logger.info("%s mode: %d candidate(s) with room >= %s under the highest bid, deadline after %s up to %s UTC.",
+                mode, len(todo), f"{MIN_ROOM:,}", *(f"{t:%H:%M}" for t in deadline_window(now)))
     if check:
         write_check_output(bool(todo))
         return
@@ -458,6 +475,12 @@ def main(check: bool = False) -> None:
         for c in todo:
             name, url = c["name"], f"{BASE_URL}/comprar_jog_lista.asp?jg_id={c['id']}"
             try:
+                wait = seconds_until_bid(c["dl"], datetime.now(timezone.utc))
+                if wait > 0:
+                    logger.info("%s: waiting %.0f s, until %d min before the deadline.", name, wait, LEAD_MINUTES)
+                    time.sleep(wait)
+                    scraper.login(config.PM_USERNAME, config.PM_PASSWORD)  # the session may have dropped meanwhile
+                    page = scraper.page
                 time.sleep(PAGE_DELAY)
                 loaded = load_negotiation(page, url, name)
                 if loaded is None:
@@ -465,7 +488,7 @@ def main(check: bool = False) -> None:
                 text, soup = loaded
                 read_at = datetime.now(timezone.utc)
                 left = hours_left(text)
-                if left is not None and left * 60 > DEADLINE_MINUTES:
+                if left is not None and left * 60 > MAX_LEFT_MINUTES:
                     logger.info("%s: skip, %.1f h left on the page.", name, left)
                     continue
                 if left is None and c["dl"] <= datetime.now(timezone.utc):
@@ -501,7 +524,7 @@ def main(check: bool = False) -> None:
                                 name, len(sales))
                     continue
                 if not live:
-                    logger.info("%s: WOULD %s (forecast profit %s).", name, why, f"{float(c['forecast_profit']):,.0f}")
+                    logger.info("%s: WOULD %s (room under the highest bid %s).", name, why, f"{c['room']:,.0f}")
                     continue
                 page.goto(url)  # back to the negotiation page for the form
                 page.wait_for_load_state("domcontentloaded")

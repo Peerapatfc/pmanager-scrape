@@ -1,9 +1,10 @@
 name: Auto-Bid
 
-# Bids on transfer_listings rows with forecast profit >= 1M whose deadline is within 30 min (DEADLINE_MINUTES in main_auto_bid.py).
+# Bids on transfer_listings rows with ETV above 10M and asking price at least 1M under 55% of ETV, that ends soon.
 # Triggered from outside (workflow_dispatch API call from the pmanager-dispatcher Cloudflare Worker, every 15 min),
-# not by GitHub's own cron, because scheduled runs can start many minutes late. A 30 min window with a 15 min cadence means
-# every listing is seen at least once before it ends. The listings come from the scraper's last run (scraper.yml),
+# not by GitHub's own cron, because scheduled runs can start many minutes late. Each run takes the listings ending
+# 10-25 min after its 15-min slot, waits, and bids 5 min before each deadline (deadline_window in main_auto_bid.py),
+# so runs overlap but never share a listing. The listings come from the scraper's last run (scraper.yml),
 # and each page is re-checked live before bidding.
 # Dry-run (log only) until the repository variable AUTO_BID_LIVE is set to "true"
 # (Settings > Secrets and variables > Actions > Variables).
@@ -15,12 +16,9 @@ on:
         required: false
         default: ""
 
-# Concurrency is set per job: a workflow-level group would stay held while the history job runs and delay the next bid.
+# No concurrency group on bid: a run waiting for its deadlines must not hold back the next one.
 jobs:
   bid:
-    concurrency:
-      group: auto-bid
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -91,10 +89,9 @@ jobs:
             -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
             -d text="⚠️ Workflow '${{ github.workflow }}' failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-  # Records how each listing ended (listing_history). Runs after bidding, in its own concurrency group.
+  # Records how each listing ended (listing_history). Runs beside bidding (which waits for its deadlines), in its own
+  # concurrency group.
   history:
-    needs: bid
-    if: always()
     concurrency:
       group: listing-history
       cancel-in-progress: false

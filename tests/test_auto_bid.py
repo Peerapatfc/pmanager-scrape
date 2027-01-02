@@ -26,49 +26,45 @@ def test_daytrade_range_matches_extension():
     assert ab.daytrade_range(26_396_100) == (8_447_000, 10_031_000)
 
 
-def test_max_bid_is_half_the_etv_less_the_sale_fee():
-    # break-even: resell at half the ETV (13,198,050) and keep 80% of it
-    assert ab.max_bid(26_396_100) == 10_558_000
+def test_max_bid_is_55_percent_of_the_etv():
+    assert ab.max_bid(26_396_100) == 14_518_000
 
 
-def test_bids_bids_times_average_plus_margin_when_below_half_the_etv():
-    # asking 0: 3 bids x 3,100,200 less the other two at the 50,000 minimum = 9,200,600; +8% -> 9,937,000
+def test_bids_bids_times_average_when_below_the_highest_bid():
+    # asking 0: 3 bids x 3,100,200 less the other two at the 50,000 minimum = 9,200,600; -> 9,201,000 (no margin on top)
     bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200})
-    assert bid == 9_937_000
+    assert bid == 9_201_000
 
 
 def test_others_highest_possible_bid_leaves_the_others_at_the_asking_price():
-    # 2 bids averaging 6M, asking 5M: the other one bid at least 5M, so the best is at most 12M - 5M = 7M; +8%
+    # 2 bids averaging 6M, asking 5M: the other one bid at least 5M, so the best is at most 12M - 5M = 7M
     bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 5_000_000, "bids": 2, "bids_avg": 6_000_000})
-    assert bid == 7_560_000
-    # 4 bids: 24M - 3 x 5M = 9M; +8%
+    assert bid == 7_000_000
+    # 4 bids: 24M - 3 x 5M = 9M
     bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 5_000_000, "bids": 4, "bids_avg": 6_000_000})
-    assert bid == 9_720_000
+    assert bid == 9_000_000
 
 
-def test_margin_is_the_buffer_plus_a_random_one_to_five_percent():
-    seen = set()
-    for _ in range(200):
+def test_no_random_margin_when_others_have_bid():
+    for _ in range(20):
         bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "rng": random, "bids": 2, "bids_avg": 1_500_000})
-        assert 3_127_000 <= bid <= 3_245_000  # 2,950,000 +6% .. +10%
-        seen.add(bid)
-    assert len(seen) > 5
+        assert bid == 2_950_000
 
 
 # ETV 19,736,842 -> day-trade range 6,316,000 - 7,500,000, highest bid 7,895,000
 ETV_MAX_7_5M = 19_736_842
 
 
-def test_bid_is_capped_at_the_break_even_price():
-    # 2 bids x 5,000,000 = 10,000,000; +8% = 10,800,000 is above break-even -> bid 7,895,000
-    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
-    assert bid == 7_895_000
+def test_bid_is_capped_at_the_highest_bid():
+    # 2 bids x 6,000,000 = 12,000,000 - 50,000 is above 55% of the ETV -> bid 10,855,000
+    bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 6_000_000})
+    assert bid == 10_855_000
 
 
 def test_bids_a_little_over_even_when_under_the_range():
-    # 2 bids x 1,500,000 - 50,000 = 2,950,000; +8% -> 3,186,000, even though that is under the range's low end
+    # 2 bids x 1,500,000 - 50,000 = 2,950,000, even though that is under the range's low end
     bid, _ = ab.decide(etv=ETV_MAX_7_5M, **{**BASE, "bids": 2, "bids_avg": 1_500_000})
-    assert bid == 3_186_000
+    assert bid == 2_950_000
 
 
 def test_never_bids_below_the_asking_price():
@@ -83,7 +79,7 @@ def test_unreadable_average_is_skipped():
 
 
 def test_skips_when_average_above_max():
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 14_000_000})
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 15_000_000})
     assert bid is None and "bids average" in why
 
 
@@ -97,14 +93,14 @@ def test_no_bids_and_zero_asking_opens_at_minimum_bid_plus_random_margin():
     assert bid == 51_500  # 50,000 +3%
 
 
-def test_asking_up_to_break_even_is_used_and_above_it_skipped():
-    # ETV 26,396,100: break-even is 10,558,000. Others' average is never below the asking price.
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 9_000_000, "asking": 9_000_000})
-    assert bid == 9_720_000  # 9M +8%
-    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_000_000, "asking": 10_000_000})
-    assert bid == 10_558_000  # 10M +8% is over break-even -> capped
-    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 10_600_000, "asking": 10_600_000})
-    assert bid is None and "break-even" in why
+def test_asking_up_to_the_highest_bid_is_used_and_above_it_skipped():
+    # ETV 26,396,100: highest bid 14,518,000. Others' average is never below the asking price.
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 13_000_000, "asking": 13_000_000})
+    assert bid == 13_000_000  # the only other bid is at most the asking price
+    bid, _ = ab.decide(etv=26_396_100, **{**BASE, "bids": 2, "bids_avg": 14_000_000, "asking": 13_000_000})
+    assert bid == 14_518_000  # 28M - 13M = 15M is over the highest bid -> capped
+    bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 1, "bids_avg": 14_600_000, "asking": 14_600_000})
+    assert bid is None and "highest bid" in why
 
 
 def test_funds_and_wage_roof():
@@ -129,38 +125,26 @@ def test_hours_left_and_num_after():
 
 
 def test_etv_must_be_above_the_minimum():
-    for etv in (11_000_000, 10_999_000):
+    for etv in (10_000_000, 9_999_000):
         bid, why = ab.decide(etv=etv, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
         assert bid is None and "not above" in why
-    bid, _ = ab.decide(etv=11_001_000, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
+    bid, _ = ab.decide(etv=10_001_000, **{**BASE, "bids": 2, "bids_avg": 1_000_000})
     assert bid is not None
 
 
-def test_etv_limit_follows_the_funds():
-    assert ab.max_etv(50_000_000) == 40_000_000
-    assert ab.max_etv(160_000_000) == 40_000_000
-    assert ab.max_etv(200_000_000) == 50_000_000
-    # ETV 45M is over the 40M floor at 115M funds, fine at 200M funds (limit 50M)
-    bid, why = ab.decide(etv=45_000_000, **{**BASE, "bids": 2, "bids_avg": 5_000_000})
-    assert bid is None and "limit" in why
-    bid, _ = ab.decide(etv=45_000_000, **{**BASE, "funds": 200_000_000, "bids": 2, "bids_avg": 5_000_000})
-    assert bid is not None
-    # money already committed this run lowers the limit: 200M - 60M = 140M -> back to 40M
-    bid, why = ab.decide(etv=45_000_000, **{**BASE, "funds": 200_000_000, "committed": 60_000_000,
-                                            "bids": 2, "bids_avg": 5_000_000})
-    assert bid is None and "limit" in why
+def test_no_upper_limit_on_the_etv_or_the_bid():
+    # 2 x 60M - 50,000 = 119.95M: only the funds limit it
+    bid, _ = ab.decide(etv=300_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 60_000_000})
+    assert bid == 119_950_000
 
 
-def test_skips_when_bid_above_cap_or_funds():
-    # ETV 106.25M -> half the ETV 53.1M. 2 x 18M - 50,000 = 35.95M, +8% = 38.83M: under the 40M cap, so it goes ahead
-    bid, _ = ab.decide(etv=106_250_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 18_000_000})
-    assert bid == 38_826_000
-    # ETV 130M -> half the ETV 65M. 2 x 30M +8% = 64.8M is under it, so that is the bid, over the 40M cap
-    bid, why = ab.decide(etv=130_000_000, **{**BASE, "funds": 600_000_000, "bids": 2, "bids_avg": 30_000_000})
-    assert bid is None and "cap" in why
-    # bid 10.0M but only 8M available
+def test_skips_when_bid_above_funds():
     bid, why = ab.decide(etv=26_396_100, **{**BASE, "bids": 3, "bids_avg": 3_100_200, "funds": 8_000_000})
     assert bid is None and "funds" in why
+
+
+def test_three_transfers_in_a_year_are_enough():
+    assert ab.MIN_SALES_365 == 3
 
 
 def test_young_low_potential_is_skipped():
@@ -174,25 +158,42 @@ def test_young_low_potential_is_skipped():
     assert not ab.skip_young_low_potential(None, "Low")
 
 
-def test_candidates_logs_young_skip_only_inside_the_window(monkeypatch, caplog):
-    # Game clock = UTC in December, so naive deadlines below are UTC.
-    rows = [
-        {"name": "Later", "age": 17, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 15:53:00"},
-        {"name": "Young", "age": 17, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 12:30:00"},
-        {"name": "Buy", "age": 25, "potential": "Low", "forecast_profit": 9e6, "deadline": "2026-12-09 12:40:00"},
-    ]
-
+def fake_listings(monkeypatch, rows):
     class Query:
         data = rows
 
         def select(self, *a): return self
-        def gte(self, *a): return self
+        def gt(self, *a): return self
+        def order(self, *a): return self
+        def range(self, *a): return self
         def execute(self): return self
 
     class FakeDb:
         client = type("C", (), {"table": lambda self, name: Query()})()
 
     monkeypatch.setattr(ab, "SupabaseManager", FakeDb)
+
+
+def test_candidates_need_1m_of_room_under_the_ceiling_most_room_first(monkeypatch):
+    # ETV 20M -> highest bid 11M
+    base = {"age": 25, "potential": "Good", "estimated_value": 20_000_000, "deadline": "2026-12-09 12:30:00"}
+    fake_listings(monkeypatch, [
+        {**base, "name": "Tight", "asking_price": 10_000_000},  # 1M of room: kept
+        {**base, "name": "Over", "asking_price": 10_000_001},
+        {**base, "name": "Roomy", "asking_price": 0},
+    ])
+    out = ab.candidates(datetime(2026, 12, 9, 12, 16, tzinfo=timezone.utc))
+    assert [(r["name"], r["room"]) for r in out] == [("Roomy", 11_000_000), ("Tight", 1_000_000)]
+
+
+def test_candidates_logs_young_skip_only_inside_the_window(monkeypatch, caplog):
+    # Game clock = UTC in December, so naive deadlines below are UTC.
+    base = {"estimated_value": 20_000_000, "asking_price": 0, "potential": "Low"}
+    fake_listings(monkeypatch, [
+        {**base, "name": "Later", "age": 17, "deadline": "2026-12-09 15:53:00"},
+        {**base, "name": "Young", "age": 17, "deadline": "2026-12-09 12:30:00"},
+        {**base, "name": "Buy", "age": 25, "deadline": "2026-12-09 12:40:00"},
+    ])
     caplog.set_level("INFO")
     out = ab.candidates(datetime(2026, 12, 9, 12, 16, tzinfo=timezone.utc))
     assert [r["name"] for r in out] == ["Buy"]
@@ -238,9 +239,9 @@ def test_missing_asking_price_is_skipped():
 
 
 def test_zero_asking_price_is_a_real_price():
-    # asking 0 baht is readable, not "missing": 3 bids averaging 15M on ETV 46,782,050 -> capped at break-even
+    # asking 0 baht is readable, not "missing": 3 bids averaging 15M on ETV 46,782,050 -> capped at the highest bid
     bid, _ = ab.decide(etv=46_782_050, **{**BASE, "funds": 263_433_900, "asking": 0, "bids": 3, "bids_avg": 15_000_000})
-    assert bid == 18_713_000
+    assert bid == 25_730_000
 
 
 class FakeNegotiationPage:
@@ -320,16 +321,16 @@ def test_sale_ratios_are_the_90th_percentile_per_bid_group():
 
 
 def test_past_sales_lower_the_estimate_of_the_best_other_bid():
-    # Ambrogio Giannini on the site: 6 bids, average 900,400, asking 0. x2.15 = 1,935,860; +8% -> 2,091,000. He has no minimum price.
+    # Ambrogio Giannini on the site: 6 bids, average 900,400, asking 0. x2.15 = 1,935,860 -> 1,936,000. He has no minimum price.
     args = {**BASE, "bids": 6, "bids_avg": 900_400}
     bid, why = ab.decide(etv=11_343_550, **args, ratios={"4+ no-min": 2.15})
-    assert bid == 2_091_000 and "past sales" in why
+    assert bid == 1_936_000 and "past sales" in why
 
 
 def test_past_sales_never_raise_the_bid_and_missing_group_keeps_the_formula():
     args = {**BASE, "bids": 2, "bids_avg": 1_500_000}
-    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"2-3 no-min": 3.0})[0] == 3_186_000
-    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"4+ no-min": 1.0})[0] == 3_186_000
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"2-3 no-min": 3.0})[0] == 2_950_000
+    assert ab.decide(etv=ETV_MAX_7_5M, **args, ratios={"4+ no-min": 1.0})[0] == 2_950_000
 
 
 def test_listings_with_and_without_a_minimum_price_have_their_own_ratios():
@@ -344,9 +345,9 @@ def test_listings_with_and_without_a_minimum_price_have_their_own_ratios():
     assert ab.ratio_for(ab.sale_ratios(rows(1_000_000, 1.1)), 2, asking=0) is None
     # decide() picks the group by the asking price on the page
     bid, _ = ab.decide(etv=40_000_000, **{**BASE, "bids": 2, "bids_avg": 3_000_000}, ratios=ratios)
-    assert bid == 5_508_000  # 3M x 1.7 = 5.1M; +8%
+    assert bid == 5_100_000  # 3M x 1.7 = 5.1M
     bid, _ = ab.decide(etv=40_000_000, **{**BASE, "asking": 1_000_000, "bids": 2, "bids_avg": 3_000_000}, ratios=ratios)
-    assert bid == 3_564_000  # 3M x 1.1 = 3.3M; +8%
+    assert bid == 3_300_000  # 3M x 1.1 = 3.3M
 
 
 def test_load_sale_ratios_reads_every_page(monkeypatch):
@@ -413,7 +414,7 @@ def test_main_reports_and_saves_only_the_bids_it_placed(monkeypatch, live, expec
     deadline = datetime(2099, 1, 1, 19, 41, tzinfo=timezone.utc)
     monkeypatch.setenv("AUTO_BID_LIVE", live)
     monkeypatch.setattr(ab.config, "validate", lambda: None)
-    monkeypatch.setattr(ab, "candidates", lambda now: [{"id": "1", "name": "Giannini", "dl": deadline, "forecast_profit": 2e6}])
+    monkeypatch.setattr(ab, "candidates", lambda now: [{"id": "1", "name": "Giannini", "dl": deadline, "room": 2e6}])
     monkeypatch.setattr(ab, "load_sale_ratios", lambda: {})
     page = MagicMock(url="https://www.pmanager.org/comprar_jog_lista.asp?jg_id=1")
     page.inner_text.return_value = "ok"
@@ -446,3 +447,50 @@ def test_save_bid_snapshots_upserts_each_row_and_never_raises(monkeypatch, caplo
     assert [c.args[0]["player_id"] for c in upsert.call_args_list] == ["1", "2"]
     assert upsert.call_args.kwargs == {"on_conflict": "player_id,deadline"}
     assert "A: bid figures not saved" in caplog.text
+
+
+def picked(monkeypatch, now, deadlines):
+    base = {"age": 25, "potential": "Good", "estimated_value": 20_000_000, "asking_price": 0}
+    fake_listings(monkeypatch, [{**base, "name": d, "deadline": f"2026-12-09 {d}:00"} for d in deadlines])
+    return [r["name"] for r in ab.candidates(datetime.fromisoformat(f"2026-12-09 {now}+00:00"))]
+
+
+def test_each_run_takes_its_own_quarter_hour_of_deadlines(monkeypatch):
+    # bids go in 5 min before the end; a run may start up to 5 min late: the 12:00 run owns (12:10, 12:25]
+    deadlines = ["12:10", "12:11", "12:25", "12:26", "12:40", "12:41"]
+    assert picked(monkeypatch, "12:00:40", deadlines) == ["12:11", "12:25"]
+    assert picked(monkeypatch, "12:04:37", deadlines) == ["12:11", "12:25"]  # late start, same listings
+    assert picked(monkeypatch, "12:15:40", deadlines) == ["12:26", "12:40"]  # no overlap, no gap
+
+
+def test_manual_test_run_looks_ahead_from_now(monkeypatch):
+    monkeypatch.setattr(ab, "TEST_MINUTES", 60)
+    assert picked(monkeypatch, "12:00:00", ["12:05", "13:00", "13:01"]) == ["12:05", "13:00"]
+
+
+def test_candidates_are_in_deadline_order(monkeypatch):
+    assert picked(monkeypatch, "12:00:00", ["12:20", "12:12"]) == ["12:12", "12:20"]
+
+
+def test_seconds_until_bid_is_five_minutes_before_the_deadline(monkeypatch):
+    dl = datetime(2026, 12, 9, 12, 20, tzinfo=timezone.utc)
+    assert ab.seconds_until_bid(dl, datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)) == 15 * 60
+    assert ab.seconds_until_bid(dl, datetime(2026, 12, 9, 12, 17, tzinfo=timezone.utc)) == 0
+    monkeypatch.setattr(ab, "TEST_MINUTES", 60)  # a manual test run never waits
+    assert ab.seconds_until_bid(dl, datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)) == 0
+
+
+def test_main_waits_and_logs_in_again_before_bidding(monkeypatch):
+    waits, scraper = [], MagicMock()
+    scraper.page.url = "https://www.pmanager.org/comprar_jog_lista.asp?jg_id=1"
+    scraper.login.side_effect = lambda *a: waits.append("login")
+    monkeypatch.setattr(ab.config, "validate", lambda: None)
+    monkeypatch.setattr(ab, "candidates", lambda now: [
+        {"id": "1", "name": "A", "dl": datetime(2099, 1, 1, tzinfo=timezone.utc), "room": 2e6}])
+    monkeypatch.setattr(ab, "load_sale_ratios", lambda: {})
+    monkeypatch.setattr(ab, "BaseScraper", lambda **kw: scraper)
+    monkeypatch.setattr(ab, "seconds_until_bid", lambda dl, now: 600)
+    monkeypatch.setattr(ab.time, "sleep", lambda s: waits.append(s))
+    monkeypatch.setattr(ab, "load_negotiation", lambda p, url, name: waits.append("read"))
+    ab.main()
+    assert waits == ["login", ab.PAGE_DELAY, 600, "login", "read"] or waits == ["login", 600, "login", ab.PAGE_DELAY, "read"]
